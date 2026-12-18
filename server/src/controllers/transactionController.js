@@ -157,6 +157,12 @@ const getTransactionById = async (req, res, next) => {
   }
 };
 
+const parseOptionalCoordinate = (val) => {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+};
+
 /**
  * @desc    Create a transaction, run explainable fraud scoring, and generate high-risk alert if needed
  * @route   POST /api/transactions
@@ -171,6 +177,8 @@ const createTransaction = async (req, res, next) => {
     const amount = Number(req.body.amount);
     const { transactionType } = req.body;
     const location = sanitizeText(req.body.location);
+    const latitude = parseOptionalCoordinate(req.body.latitude);
+    const longitude = parseOptionalCoordinate(req.body.longitude);
     const deviceId = sanitizeText(req.body.deviceId);
     const ipAddress = sanitizeText(req.body.ipAddress || '');
     const timestamp = req.body.timestamp ? new Date(req.body.timestamp) : new Date();
@@ -181,7 +189,10 @@ const createTransaction = async (req, res, next) => {
       amount,
       transactionType,
       location,
+      latitude,
+      longitude,
       deviceId,
+      ipAddress,
       timestamp,
     });
 
@@ -191,6 +202,8 @@ const createTransaction = async (req, res, next) => {
       amount,
       transactionType,
       location,
+      latitude,
+      longitude,
       deviceId,
       ipAddress,
       timestamp,
@@ -238,7 +251,17 @@ const updateTransaction = async (req, res, next) => {
       });
     }
 
-    const { amount, transactionType, location, deviceId, ipAddress, status, notes } = req.body;
+    const {
+      amount,
+      transactionType,
+      location,
+      latitude,
+      longitude,
+      deviceId,
+      ipAddress,
+      status,
+      notes,
+    } = req.body;
     const previousRiskScore = transaction.riskScore;
     const previousRiskLevel = transaction.riskLevel;
     let shouldReanalyze = false;
@@ -254,12 +277,27 @@ const updateTransaction = async (req, res, next) => {
       transaction.location = sanitizeText(location);
       shouldReanalyze = true;
     }
+    if (latitude !== undefined) {
+      const parsedLat = parseOptionalCoordinate(latitude);
+      if (parsedLat !== transaction.latitude) {
+        transaction.latitude = parsedLat;
+        shouldReanalyze = true;
+      }
+    }
+    if (longitude !== undefined) {
+      const parsedLon = parseOptionalCoordinate(longitude);
+      if (parsedLon !== transaction.longitude) {
+        transaction.longitude = parsedLon;
+        shouldReanalyze = true;
+      }
+    }
     if (deviceId !== undefined && sanitizeText(deviceId) !== transaction.deviceId) {
       transaction.deviceId = sanitizeText(deviceId);
       shouldReanalyze = true;
     }
-    if (ipAddress !== undefined) {
+    if (ipAddress !== undefined && sanitizeText(ipAddress) !== transaction.ipAddress) {
       transaction.ipAddress = sanitizeText(ipAddress);
+      shouldReanalyze = true;
     }
     if (notes !== undefined) {
       transaction.notes = sanitizeText(notes);
@@ -272,7 +310,10 @@ const updateTransaction = async (req, res, next) => {
           amount: transaction.amount,
           transactionType: transaction.transactionType,
           location: transaction.location,
+          latitude: transaction.latitude,
+          longitude: transaction.longitude,
           deviceId: transaction.deviceId,
+          ipAddress: transaction.ipAddress,
           timestamp: transaction.timestamp,
         },
         transaction._id
@@ -332,7 +373,10 @@ const reanalyzeTransaction = async (req, res, next) => {
         amount: transaction.amount,
         transactionType: transaction.transactionType,
         location: transaction.location,
+        latitude: transaction.latitude,
+        longitude: transaction.longitude,
         deviceId: transaction.deviceId,
+        ipAddress: transaction.ipAddress,
         timestamp: transaction.timestamp,
       },
       transaction._id

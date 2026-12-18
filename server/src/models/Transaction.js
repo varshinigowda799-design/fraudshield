@@ -6,6 +6,7 @@ const triggeredRuleSchema = new mongoose.Schema(
     ruleName: { type: String, required: true },
     points: { type: Number, required: true },
     description: { type: String, required: true },
+    details: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   { _id: false }
 );
@@ -40,6 +41,18 @@ const transactionSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Location is required'],
       trim: true,
+    },
+    latitude: {
+      type: Number,
+      min: [-90, 'Latitude must be between -90 and 90'],
+      max: [90, 'Latitude must be between -90 and 90'],
+      default: null,
+    },
+    longitude: {
+      type: Number,
+      min: [-180, 'Longitude must be between -180 and 180'],
+      max: [180, 'Longitude must be between -180 and 180'],
+      default: null,
     },
     deviceId: {
       type: String,
@@ -98,5 +111,7 @@ const transactionSchema = new mongoose.Schema(
 transactionSchema.index({ customerId: 1, timestamp: -1 });
 transactionSchema.index({ riskLevel: 1, status: 1 });
 transactionSchema.index({ timestamp: -1 });
+transactionSchema.index({ deviceId: 1, timestamp: -1 });
+transactionSchema.index({ ipAddress: 1, timestamp: -1 });
 
 module.exports = mongoose.model('Transaction', transactionSchema);

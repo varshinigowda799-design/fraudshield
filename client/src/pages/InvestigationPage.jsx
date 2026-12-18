@@ -9,6 +9,8 @@ import {
   Send,
   UserCheck,
   Info,
+  Globe,
+  Share2,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import RiskBadge from '../components/common/RiskBadge';
@@ -113,8 +115,18 @@ export default function InvestigationPage() {
   const tx = caseData?.transaction;
   const alert = caseData?.alert;
   const baseline = caseData?.customerBaseline;
+  const networkContext = caseData?.networkContext;
   const customerHistory = caseData?.customerHistory || [];
   const logs = caseData?.logs || [];
+
+  const hasCoordinates =
+    tx?.latitude !== null &&
+    tx?.latitude !== undefined &&
+    tx?.longitude !== null &&
+    tx?.longitude !== undefined;
+  const geoRule = tx?.triggeredRules?.find((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL');
+  const sharedDeviceRule = tx?.triggeredRules?.find((r) => r.ruleCode === 'SHARED_DEVICE');
+  const sharedIpRule = tx?.triggeredRules?.find((r) => r.ruleCode === 'SHARED_IP');
 
   const riskBarColor =
     tx?.riskLevel === 'High'
@@ -242,7 +254,7 @@ export default function InvestigationPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
                   <div className="p-3 rounded-xl bg-[#070d1d] border border-slate-800">
                     <span className="text-slate-400 block">Type</span>
                     <span className="font-semibold text-white">{tx.transactionType}</span>
@@ -256,10 +268,105 @@ export default function InvestigationPage() {
                     <span className="font-mono text-white">{tx.ipAddress || 'N/A'}</span>
                   </div>
                   <div className="p-3 rounded-xl bg-[#070d1d] border border-slate-800">
+                    <span className="text-slate-400 block">Coordinates</span>
+                    <span className="font-mono text-white">
+                      {hasCoordinates
+                        ? `${Number(tx.latitude).toFixed(3)}, ${Number(tx.longitude).toFixed(3)}`
+                        : 'N/A'}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#070d1d] border border-slate-800 col-span-2 sm:col-span-1">
                     <span className="text-slate-400 block">Linked Alert</span>
                     <span className="font-mono text-violet-300">
                       {alert ? `${alert.alertId} (${alert.status})` : 'None'}
                     </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Geo-Velocity & Cross-Account Network Signals */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="glass-card p-5 space-y-2.5">
+                  <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Globe className="h-4 w-4 text-amber-400" />
+                    Geo-Velocity / Travel Analysis
+                  </h4>
+                  {geoRule ? (
+                    <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/25 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-red-300">Impossible Travel Triggered</span>
+                        <span className="font-mono font-bold text-red-300">+{geoRule.points} pts</span>
+                      </div>
+                      <p className="text-slate-300">{geoRule.description}</p>
+                      {geoRule.details && (
+                        <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-300 font-mono">
+                          <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700">
+                            Distance: {geoRule.details.distanceKm} km
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700">
+                            Time Gap: {geoRule.details.elapsedMinutes} min
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700">
+                            Speed:{' '}
+                            {geoRule.details.speedKmh !== null
+                              ? `${geoRule.details.speedKmh} km/h`
+                              : 'Instantaneous'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-[#070d1d] border border-slate-800 text-xs text-slate-400">
+                      {hasCoordinates
+                        ? 'Coordinates recorded. Travel speed from prior geo-located activity is within normal limits.'
+                        : 'No latitude/longitude coordinates provided for this transaction; geo-velocity check skipped safely.'}
+                    </div>
+                  )}
+                </div>
+
+                <div className="glass-card p-5 space-y-2.5">
+                  <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Share2 className="h-4 w-4 text-blue-400" />
+                    Shared Device & IP Indicators
+                  </h4>
+                  <div className="space-y-2 text-xs">
+                    <div className="p-3 rounded-xl bg-[#070d1d] border border-slate-800 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-slate-400 block">
+                          Device <span className="font-mono text-slate-200">{tx.deviceId}</span> ({networkContext?.deviceWindowHours ?? 168}h)
+                        </span>
+                        <span className="text-slate-300">
+                          {networkContext?.sharedDeviceAccounts?.length > 0
+                            ? `Shared with: ${networkContext.sharedDeviceAccounts.join(', ')}`
+                            : 'Unique to this customer in lookback window'}
+                        </span>
+                      </div>
+                      {sharedDeviceRule && (
+                        <span className="font-mono font-bold text-red-300 shrink-0">
+                          +{sharedDeviceRule.points} pts
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-[#070d1d] border border-slate-800 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-slate-400 block">
+                          IP <span className="font-mono text-slate-200">{tx.ipAddress || 'N/A'}</span> ({networkContext?.ipWindowHours ?? 168}h)
+                        </span>
+                        <span className="text-slate-300">
+                          {!tx.ipAddress
+                            ? 'No IP recorded'
+                            : networkContext?.sharedIpAccounts?.length > 0
+                            ? `Shared with ${networkContext.sharedIpAccounts.length} other account(s) (low-weight signal)`
+                            : 'Not observed on other accounts in lookback window'}
+                        </span>
+                      </div>
+                      {sharedIpRule && (
+                        <span className="font-mono font-bold text-orange-300 shrink-0">
+                          +{sharedIpRule.points} pts
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

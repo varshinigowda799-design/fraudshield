@@ -23,6 +23,18 @@ const TRANSACTION_STATUSES = [
   'Blocked',
 ];
 
+const optionalCoordinate = (fieldName, min, max) =>
+  body(fieldName)
+    .optional({ nullable: true })
+    .custom((value) => {
+      if (value === '' || value === null || value === undefined) return true;
+      const num = Number(value);
+      if (!Number.isFinite(num) || num < min || num > max) {
+        throw new Error(`${fieldName} must be a number between ${min} and ${max}.`);
+      }
+      return true;
+    });
+
 router.use(protect, authorize('admin', 'analyst'));
 
 router.get('/', getTransactions);
@@ -39,6 +51,8 @@ router.post(
       .isIn(TRANSACTION_TYPES)
       .withMessage(`Transaction type must be one of: ${TRANSACTION_TYPES.join(', ')}`),
     body('location').trim().notEmpty().withMessage('Location is required.'),
+    optionalCoordinate('latitude', -90, 90),
+    optionalCoordinate('longitude', -180, 180),
     body('deviceId').trim().notEmpty().withMessage('Device ID is required.'),
     body('ipAddress')
       .optional({ values: 'falsy' })
@@ -59,6 +73,8 @@ router.put(
     body('amount').optional().isFloat({ gt: 0 }).withMessage('Amount must be a positive number.'),
     body('transactionType').optional().isIn(TRANSACTION_TYPES),
     body('location').optional().trim().notEmpty().withMessage('Location cannot be empty.'),
+    optionalCoordinate('latitude', -90, 90),
+    optionalCoordinate('longitude', -180, 180),
     body('deviceId').optional().trim().notEmpty().withMessage('Device ID cannot be empty.'),
     body('ipAddress')
       .optional({ values: 'falsy' })

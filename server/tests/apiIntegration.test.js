@@ -381,3 +381,116 @@ test('Issue 4: Production environment blocks default demo credentials while allo
     process.env.NODE_ENV = prevEnv;
   }
 });
+
+test('Feature 1 (API): Geo-velocity detects impossible travel across coordinates and surfaces in Investigation API', async () => {
+  const firstRes = await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-GEO-API',
+      amount: 150,
+      transactionType: 'Purchase',
+      location: 'New York, US',
+      latitude: 40.7128,
+      longitude: -74.006,
+      deviceId: 'DEV-GEO-1',
+      timestamp: '2026-12-17T12:00:00.000Z',
+    });
+
+  assert.equal(firstRes.status, 201);
+  assert.equal(firstRes.body.data.transaction.riskLevel, 'Low');
+
+  // 20 minutes later in Tokyo (~10,850 km -> ~32,550 km/h) -> IMPOSSIBLE_TRAVEL (+35) + NEW_LOCATION (+20) + HIGH_AMOUNT? (150 < 2500 -> no) => 55 Medium
+  // With amount 3000 -> +30 => 85 High Risk!
+  const secondRes = await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-GEO-API',
+      amount: 3000,
+      transactionType: 'Transfer',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      deviceId: 'DEV-GEO-1',
+      timestamp: '2026-12-17T12:20:00.000Z',
+    });
+
+  assert.equal(secondRes.status, 201);
+  const { transaction, alertCreated } = secondRes.body.data;
+  assert.equal(transaction.riskLevel, 'High');
+  assert.equal(alertCreated, true);
+  assert.ok(transaction.triggeredRules.some((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL'));
+
+  const invRes = await request(app)
+    .get(`/api/investigations/${transaction._id}`)
+    .set('Authorization', `Bearer ${analystToken}`);
+  assert.equal(invRes.status, 200);
+  assert.equal(invRes.body.data.transaction.latitude, 35.6762);
+  assert.equal(invRes.body.data.transaction.longitude, 139.6503);
+  assert.ok(invRes.body.data.networkContext);
+});
+
+test('Feature 2 (API): Shared device and shared public IP detection works without false fraud on public IPs', async () => {
+  // Account 1 uses DEV-CLUSTER-7 and public IP 198.51.100.222
+  const acc1 = await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-SHARE-1',
+      amount: 100,
+      transactionType: 'Purchase',
+      location: 'Seattle, US',
+      deviceId: 'DEV-CLUSTER-7',
+      ipAddress: '198.51.100.222',
+      timestamp: '2026-12-17T14:00:00.000Z',
+    });
+  assert.equal(acc1.status, 201);
+
+  // Account 2 uses its own device on the SAME public IP -> low-weight SHARED_IP (+10), Approved, NO alert
+  const acc2 = await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-SHARE-2',
+      amount: 110,
+      transactionType: 'Purchase',
+      location: 'Seattle, US',
+      deviceId: 'DEV-OWN-2',
+      ipAddress: '198.51.100.222',
+      timestamp: '2026-12-17T14:15:00.000Z',
+    });
+  assert.equal(acc2.status, 201);
+  assert.equal(acc2.body.data.transaction.riskLevel, 'Low');
+  assert.equal(acc2.body.data.transaction.status, 'Approved');
+  assert.equal(acc2.body.data.alertCreated, false);
+  assert.ok(acc2.body.data.transaction.triggeredRules.some((r) => r.ruleCode === 'SHARED_IP'));
+
+  // Account 3 shares BOTH device DEV-CLUSTER-7 (+25) and burst IP 198.51.100.222 (+20) -> Medium Risk (45)
+  const acc3 = await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-SHARE-3',
+      amount: 125,
+      transactionType: 'Transfer',
+      location: 'Seattle, US',
+      deviceId: 'DEV-CLUSTER-7',
+      ipAddress: '198.51.100.222',
+      timestamp: '2026-12-17T14:30:00.000Z',
+    });
+  assert.equal(acc3.status, 201);
+  assert.equal(acc3.body.data.transaction.riskScore, 45);
+  assert.equal(acc3.body.data.transaction.riskLevel, 'Medium');
+  assert.ok(acc3.body.data.transaction.triggeredRules.some((r) => r.ruleCode === 'SHARED_DEVICE'));
+  assert.ok(acc3.body.data.transaction.triggeredRules.some((r) => r.ruleCode === 'SHARED_IP'));
+
+  // Verify investigation endpoint returns shared accounts in networkContext
+  const invRes = await request(app)
+    .get(`/api/investigations/${acc3.body.data.transaction._id}`)
+    .set('Authorization', `Bearer ${analystToken}`);
+  assert.equal(invRes.status, 200);
+  assert.ok(invRes.body.data.networkContext.sharedDeviceAccounts.includes('CUST-SHARE-1'));
+  assert.ok(invRes.body.data.networkContext.sharedIpAccounts.includes('CUST-SHARE-1'));
+  assert.ok(invRes.body.data.networkContext.sharedIpAccounts.includes('CUST-SHARE-2'));
+});

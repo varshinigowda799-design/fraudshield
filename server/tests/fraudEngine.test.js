@@ -1,9 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  calculateHaversineDistanceKm,
   evaluateRulesAgainstHistory,
   classifyRiskLevel,
 } = require('../src/services/fraudDetectionService');
+const fraudConfig = require('../src/config/fraudConfig');
 
 test('classifyRiskLevel maps 0-29 Low, 30-59 Medium, 60-100 High', () => {
   assert.equal(classifyRiskLevel(0), 'Low');
@@ -101,4 +103,191 @@ test('triggers medium risk when only new location (+20) and unusual time (+10) m
     result.triggeredRules.map((r) => r.ruleCode),
     ['NEW_LOCATION', 'UNUSUAL_TIME']
   );
+});
+
+test('Haversine distance calculates accurate great-circle distance and handles normal travel', () => {
+  const nyToLondonKm = calculateHaversineDistanceKm(40.7128, -74.006, 51.5074, -0.1278);
+  assert.ok(nyToLondonKm > 5500 && nyToLondonKm < 5650);
+
+  const baseTime = new Date('2026-12-10T10:00:00.000Z').getTime();
+  const result = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-GEO-OK',
+      amount: 200,
+      deviceId: 'DEV-KNOWN',
+      location: 'London, UK',
+      latitude: 51.5074,
+      longitude: -0.1278,
+      timestamp: new Date(baseTime + 10 * 60 * 60 * 1000), // 10 hours later (~557 km/h <= 900)
+    },
+    [
+      {
+        amount: 190,
+        deviceId: 'DEV-KNOWN',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(baseTime),
+      },
+    ]
+  );
+
+  assert.ok(!result.triggeredRules.some((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL'));
+});
+
+test('detects impossible travel via Haversine and handles simultaneous timestamps safely', () => {
+  const baseTime = new Date('2026-12-10T14:00:00.000Z').getTime();
+  const result = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-GEO-BAD',
+      amount: 200,
+      deviceId: 'DEV-KNOWN',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      timestamp: new Date(baseTime + 30 * 60 * 1000), // 30 minutes later (~21,700 km/h)
+    },
+    [
+      {
+        amount: 180,
+        deviceId: 'DEV-KNOWN',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(baseTime),
+      },
+    ]
+  );
+
+  const geoRule = result.triggeredRules.find((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL');
+  assert.ok(geoRule);
+  assert.equal(geoRule.points, 35);
+  assert.ok(geoRule.details.distanceKm > 10000);
+  assert.ok(geoRule.details.speedKmh > 900);
+
+  // Simultaneous timestamp (elapsedMs = 0) should not produce NaN or Infinity strings
+  const zeroDiff = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-GEO-ZERO',
+      amount: 200,
+      deviceId: 'DEV-KNOWN',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      timestamp: new Date(baseTime),
+    },
+    [
+      {
+        amount: 180,
+        deviceId: 'DEV-KNOWN',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(baseTime),
+      },
+    ]
+  );
+  const zeroRule = zeroDiff.triggeredRules.find((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL');
+  assert.ok(zeroRule);
+  assert.ok(zeroRule.description.includes('instantaneous'));
+});
+
+test('handles missing coordinates safely without crashing or false geo-velocity triggers', () => {
+  const baseTime = new Date('2026-12-10T14:00:00.000Z').getTime();
+  const result = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-NO-COORDS',
+      amount: 150,
+      deviceId: 'DEV-KNOWN',
+      location: 'New York, US',
+      latitude: null,
+      longitude: '',
+      timestamp: new Date(baseTime + 5 * 60 * 1000),
+    },
+    [
+      {
+        amount: 140,
+        deviceId: 'DEV-KNOWN',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(baseTime),
+      },
+    ]
+  );
+
+  assert.equal(result.riskScore, 0);
+  assert.equal(result.triggeredRules.length, 0);
+});
+
+test('detects shared devices and treats shared public IPs as low-weight non-fraud indicator', () => {
+  const now = new Date('2026-12-10T15:00:00.000Z').getTime();
+
+  // Shared public IP alone (1 other customer within 7 days) -> Low risk (10), Approved
+  const publicIpOnly = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-IP-1',
+      amount: 120,
+      deviceId: 'DEV-UNIQUE-1',
+      location: 'Chicago, US',
+      ipAddress: '203.0.113.50',
+      timestamp: new Date(now),
+    },
+    [],
+    fraudConfig,
+    {
+      sharedDeviceTransactions: [],
+      sharedIpTransactions: [
+        {
+          customerId: 'CUST-IP-OTHER',
+          ipAddress: '203.0.113.50',
+          timestamp: new Date(now - 2 * 60 * 60 * 1000),
+        },
+      ],
+    }
+  );
+
+  assert.equal(publicIpOnly.riskScore, 10);
+  assert.equal(publicIpOnly.riskLevel, 'Low');
+  assert.equal(publicIpOnly.recommendedStatus, 'Approved');
+
+  // Shared IP burst (2+ other accounts within 60 min) + Shared Device -> Medium/High risk
+  const sharedDeviceAndBurstIp = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-RING-3',
+      amount: 120,
+      deviceId: 'DEV-SHARED-RING',
+      location: 'Chicago, US',
+      ipAddress: '203.0.113.99',
+      timestamp: new Date(now),
+    },
+    [],
+    fraudConfig,
+    {
+      sharedDeviceTransactions: [
+        {
+          customerId: 'CUST-RING-1',
+          deviceId: 'DEV-SHARED-RING',
+          timestamp: new Date(now - 20 * 60 * 1000),
+        },
+      ],
+      sharedIpTransactions: [
+        {
+          customerId: 'CUST-RING-1',
+          ipAddress: '203.0.113.99',
+          timestamp: new Date(now - 10 * 60 * 1000),
+        },
+        {
+          customerId: 'CUST-RING-2',
+          ipAddress: '203.0.113.99',
+          timestamp: new Date(now - 25 * 60 * 1000),
+        },
+      ],
+    }
+  );
+
+  assert.equal(sharedDeviceAndBurstIp.riskScore, 45); // 25 shared device + 20 burst IP
+  assert.equal(sharedDeviceAndBurstIp.riskLevel, 'Medium');
+  assert.ok(sharedDeviceAndBurstIp.triggeredRules.some((r) => r.ruleCode === 'SHARED_DEVICE'));
+  assert.ok(sharedDeviceAndBurstIp.triggeredRules.some((r) => r.ruleCode === 'SHARED_IP'));
 });

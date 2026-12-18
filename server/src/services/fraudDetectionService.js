@@ -2,7 +2,47 @@ const Transaction = require('../models/Transaction');
 const Alert = require('../models/Alert');
 const InvestigationLog = require('../models/InvestigationLog');
 const fraudConfig = require('../config/fraudConfig');
-const { generateReadableId } = require('../utils/sanitize');
+const { escapeRegex, generateReadableId } = require('../utils/sanitize');
+
+const EARTH_RADIUS_KM = 6371;
+
+const toRadians = (degrees) => (degrees * Math.PI) / 180;
+
+/**
+ * Checks whether a transaction object carries valid numeric latitude and longitude coordinates.
+ */
+const hasValidCoordinates = (tx) => {
+  if (!tx) return false;
+  if (tx.latitude === null || tx.latitude === undefined || tx.latitude === '') return false;
+  if (tx.longitude === null || tx.longitude === undefined || tx.longitude === '') return false;
+
+  const lat = Number(tx.latitude);
+  const lon = Number(tx.longitude);
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180
+  );
+};
+
+/**
+ * Calculates great-circle geographical distance in kilometers using the Haversine formula.
+ */
+const calculateHaversineDistanceKm = (lat1, lon1, lat2, lon2) => {
+  const dLat = toRadians(lat2 - lat1);
+  const dLon = toRadians(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRadians(lat1)) *
+      Math.cos(toRadians(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return EARTH_RADIUS_KM * c;
+};
 
 /**
  * Classifies numeric risk score (0-100) into Low, Medium, or High risk.
@@ -25,14 +65,221 @@ const getInitialStatusForRisk = (riskLevel) => {
 };
 
 /**
+ * Evaluates geo-velocity / impossible travel between the candidate transaction and prior geo-located transactions.
+ */
+const evaluateGeoVelocityRule = (txData, priorTransactions, txTimestamp, geoRule) => {
+  if (!geoRule || !hasValidCoordinates(txData) || priorTransactions.length === 0) {
+    return null;
+  }
+
+  const currentLat = Number(txData.latitude);
+  const currentLon = Number(txData.longitude);
+  const lookbackMs = geoRule.maxLookbackHours * 60 * 60 * 1000;
+  const earliestAllowedMs = txTimestamp.getTime() - lookbackMs;
+
+  const geoCandidates = priorTransactions
+    .filter((tx) => {
+      if (!hasValidCoordinates(tx)) return false;
+      const t = new Date(tx.timestamp).getTime();
+      return Number.isFinite(t) && t <= txTimestamp.getTime() && t >= earliestAllowedMs;
+    })
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  let anomalousLeg = null;
+
+  for (const prevTx of geoCandidates) {
+    const distanceKm = calculateHaversineDistanceKm(
+      Number(prevTx.latitude),
+      Number(prevTx.longitude),
+      currentLat,
+      currentLon
+    );
+
+    if (distanceKm < geoRule.minDistanceKm) {
+      continue;
+    }
+
+    const elapsedMs = txTimestamp.getTime() - new Date(prevTx.timestamp).getTime();
+    const elapsedHours = elapsedMs / (60 * 60 * 1000);
+    const isInstantaneous = elapsedMs <= 0;
+    const speedKmh = isInstantaneous ? Infinity : distanceKm / elapsedHours;
+
+    if (speedKmh > geoRule.maxSpeedKmh) {
+      anomalousLeg = {
+        prevTx,
+        distanceKm,
+        elapsedMinutes: Math.max(0, Math.round(elapsedMs / 60000)),
+        speedKmh: isInstantaneous ? null : Math.round(speedKmh),
+        isInstantaneous,
+      };
+      break;
+    }
+  }
+
+  if (!anomalousLeg) {
+    return null;
+  }
+
+  const distanceText = anomalousLeg.distanceKm.toFixed(1);
+  const fromPlace = anomalousLeg.prevTx.location || 'previous location';
+  const toPlace = txData.location || 'current location';
+  const timeText = anomalousLeg.isInstantaneous
+    ? 'under 1 min (simultaneous timestamp)'
+    : `${anomalousLeg.elapsedMinutes} min`;
+  const speedText = anomalousLeg.isInstantaneous
+    ? `instantaneous (> ${geoRule.maxSpeedKmh} km/h threshold)`
+    : `${anomalousLeg.speedKmh} km/h (threshold: ${geoRule.maxSpeedKmh} km/h)`;
+
+  return {
+    ruleCode: geoRule.code,
+    ruleName: geoRule.name,
+    points: geoRule.points,
+    description: `Travelled ${distanceText} km from "${fromPlace}" to "${toPlace}" in ${timeText} at ${speedText}.`,
+    details: {
+      distanceKm: Number(distanceText),
+      elapsedMinutes: anomalousLeg.elapsedMinutes,
+      speedKmh: anomalousLeg.speedKmh,
+      maxSpeedKmh: geoRule.maxSpeedKmh,
+      fromLocation: fromPlace,
+      toLocation: toPlace,
+    },
+  };
+};
+
+/**
+ * Evaluates cross-account shared device and shared IP indicators within configurable time windows.
+ * Note: Shared public/NAT IP addresses alone receive a low contextual weight and are never treated as fraud by themselves.
+ */
+const evaluateSharedEntityRules = (
+  txData,
+  txTimestamp,
+  networkContext = {},
+  rules = fraudConfig.rules
+) => {
+  const triggered = [];
+  const normalizedCustomerId = String(txData.customerId || '').trim().toUpperCase();
+
+  // Shared Device Detection
+  const sharedDeviceRule = rules.SHARED_DEVICE;
+  const normalizedDevice = String(txData.deviceId || '').trim().toLowerCase();
+  if (sharedDeviceRule && normalizedDevice) {
+    const deviceWindowStart = txTimestamp.getTime() - sharedDeviceRule.windowHours * 60 * 60 * 1000;
+    const otherDeviceCustomers = [
+      ...new Set(
+        (networkContext.sharedDeviceTransactions || [])
+          .filter((tx) => {
+            const cust = String(tx.customerId || '').trim().toUpperCase();
+            const dev = String(tx.deviceId || '').trim().toLowerCase();
+            const ts = new Date(tx.timestamp).getTime();
+            return (
+              cust &&
+              cust !== normalizedCustomerId &&
+              dev === normalizedDevice &&
+              ts >= deviceWindowStart &&
+              ts <= txTimestamp.getTime()
+            );
+          })
+          .map((tx) => String(tx.customerId).trim().toUpperCase())
+      ),
+    ];
+
+    if (otherDeviceCustomers.length >= sharedDeviceRule.minOtherCustomers) {
+      const sampleAccounts = otherDeviceCustomers.slice(0, 3).join(', ');
+      const suffix = otherDeviceCustomers.length > 3 ? ', ...' : '';
+      triggered.push({
+        ruleCode: sharedDeviceRule.code,
+        ruleName: sharedDeviceRule.name,
+        points: sharedDeviceRule.points,
+        description: `Device "${txData.deviceId}" was shared with ${otherDeviceCustomers.length} other account(s) (${sampleAccounts}${suffix}) within ${sharedDeviceRule.windowHours}h.`,
+        details: {
+          deviceId: txData.deviceId,
+          otherCustomerCount: otherDeviceCustomers.length,
+          otherCustomers: otherDeviceCustomers.slice(0, 5),
+          windowHours: sharedDeviceRule.windowHours,
+        },
+      });
+    }
+  }
+
+  // Shared IP Detection (contextual weight to avoid false fraud labels on public/NAT IPs)
+  const sharedIpRule = rules.SHARED_IP;
+  const trimmedIp = String(txData.ipAddress || '').trim();
+  const isIgnoredIp = !trimmedIp || trimmedIp === '0.0.0.0' || trimmedIp === '::';
+  if (sharedIpRule && !isIgnoredIp) {
+    const ipWindowStart = txTimestamp.getTime() - sharedIpRule.windowHours * 60 * 60 * 1000;
+    const burstWindowStart = txTimestamp.getTime() - sharedIpRule.burstWindowMinutes * 60 * 1000;
+
+    const matchingIpTxs = (networkContext.sharedIpTransactions || []).filter((tx) => {
+      const cust = String(tx.customerId || '').trim().toUpperCase();
+      const ip = String(tx.ipAddress || '').trim();
+      const ts = new Date(tx.timestamp).getTime();
+      return (
+        cust &&
+        cust !== normalizedCustomerId &&
+        ip === trimmedIp &&
+        ts >= ipWindowStart &&
+        ts <= txTimestamp.getTime()
+      );
+    });
+
+    const otherIpCustomers = [
+      ...new Set(matchingIpTxs.map((tx) => String(tx.customerId).trim().toUpperCase())),
+    ];
+
+    if (otherIpCustomers.length >= sharedIpRule.minOtherCustomers) {
+      const burstIpCustomers = [
+        ...new Set(
+          matchingIpTxs
+            .filter((tx) => new Date(tx.timestamp).getTime() >= burstWindowStart)
+            .map((tx) => String(tx.customerId).trim().toUpperCase())
+        ),
+      ];
+
+      const isBurstPattern = burstIpCustomers.length >= sharedIpRule.burstOtherCustomersThreshold;
+      const points = isBurstPattern ? sharedIpRule.escalatedPoints : sharedIpRule.points;
+      const sampleAccounts = otherIpCustomers.slice(0, 3).join(', ');
+      const suffix = otherIpCustomers.length > 3 ? ', ...' : '';
+
+      const description = isBurstPattern
+        ? `IP "${trimmedIp}" had a rapid multi-account burst (${burstIpCustomers.length} other accounts within ${sharedIpRule.burstWindowMinutes} min; ${otherIpCustomers.length} total in ${sharedIpRule.windowHours}h: ${sampleAccounts}${suffix}). Contextual signal only — public/NAT IPs require corroboration.`
+        : `IP "${trimmedIp}" was also used by ${otherIpCustomers.length} other account(s) (${sampleAccounts}${suffix}) within ${sharedIpRule.windowHours}h. Low-weight indicator only — public/shared Wi-Fi or carrier NAT IPs are not treated as fraud alone.`;
+
+      triggered.push({
+        ruleCode: sharedIpRule.code,
+        ruleName: sharedIpRule.name,
+        points,
+        description,
+        details: {
+          ipAddress: trimmedIp,
+          otherCustomerCount: otherIpCustomers.length,
+          burstCustomerCount: burstIpCustomers.length,
+          otherCustomers: otherIpCustomers.slice(0, 5),
+          windowHours: sharedIpRule.windowHours,
+          burstWindowMinutes: sharedIpRule.burstWindowMinutes,
+          isBurstPattern,
+        },
+      });
+    }
+  }
+
+  return triggered;
+};
+
+/**
  * Pure scoring evaluator that computes explainable fraud risk score and triggered rules
- * given a candidate transaction and the customer's prior transaction history.
+ * given a candidate transaction, the customer's prior transaction history, and optional cross-account network context.
  *
  * @param {Object} txData - Candidate transaction attributes
  * @param {Array<Object>} priorTransactions - Customer's previous transactions
  * @param {Object} [configOverride] - Optional threshold overrides for testing
+ * @param {Object} [networkContext] - Optional cross-account shared device/IP history
  */
-const evaluateRulesAgainstHistory = (txData, priorTransactions = [], configOverride = fraudConfig) => {
+const evaluateRulesAgainstHistory = (
+  txData,
+  priorTransactions = [],
+  configOverride = fraudConfig,
+  networkContext = {}
+) => {
   const { rules, thresholds } = configOverride;
   const triggeredRules = [];
   let rawScore = 0;
@@ -144,6 +391,25 @@ const evaluateRulesAgainstHistory = (txData, priorTransactions = [], configOverr
     });
   }
 
+  // Rule 6: Geo-velocity / Impossible Travel (Haversine distance vs elapsed time)
+  const geoRuleResult = evaluateGeoVelocityRule(
+    txData,
+    priorTransactions,
+    txTimestamp,
+    rules.IMPOSSIBLE_TRAVEL
+  );
+  if (geoRuleResult) {
+    rawScore += geoRuleResult.points;
+    triggeredRules.push(geoRuleResult);
+  }
+
+  // Rule 7 & 8: Shared Device & Shared IP detection across multiple customer accounts
+  const sharedRuleResults = evaluateSharedEntityRules(txData, txTimestamp, networkContext, rules);
+  for (const rule of sharedRuleResults) {
+    rawScore += rule.points;
+    triggeredRules.push(rule);
+  }
+
   const riskScore = Math.min(thresholds.maxScore, rawScore);
   const riskLevel = classifyRiskLevel(riskScore);
 
@@ -157,7 +423,60 @@ const evaluateRulesAgainstHistory = (txData, priorTransactions = [], configOverr
 };
 
 /**
- * Queries MongoDB for customer's historical transactions and evaluates fraud risk.
+ * Fetches cross-account transactions sharing the same deviceId or ipAddress within configurable time windows.
+ */
+const fetchSharedEntityTransactions = async (txData, excludeTransactionId = null) => {
+  const txTimestamp = txData.timestamp ? new Date(txData.timestamp) : new Date();
+  const normalizedCustomerId = String(txData.customerId || '').trim().toUpperCase();
+  const trimmedDevice = String(txData.deviceId || '').trim();
+  const trimmedIp = String(txData.ipAddress || '').trim();
+
+  const deviceWindowStart = new Date(
+    txTimestamp.getTime() - fraudConfig.rules.SHARED_DEVICE.windowHours * 60 * 60 * 1000
+  );
+  const ipWindowStart = new Date(
+    txTimestamp.getTime() - fraudConfig.rules.SHARED_IP.windowHours * 60 * 60 * 1000
+  );
+
+  const excludeClause = excludeTransactionId ? { _id: { $ne: excludeTransactionId } } : {};
+
+  const devicePromise = trimmedDevice
+    ? Transaction.find({
+        ...excludeClause,
+        customerId: { $ne: normalizedCustomerId },
+        deviceId: new RegExp(`^${escapeRegex(trimmedDevice)}$`, 'i'),
+        timestamp: { $gte: deviceWindowStart, $lte: txTimestamp },
+      })
+        .select('customerId deviceId timestamp')
+        .sort({ timestamp: -1 })
+        .limit(200)
+        .lean()
+    : Promise.resolve([]);
+
+  const ipPromise =
+    trimmedIp && trimmedIp !== '0.0.0.0' && trimmedIp !== '::'
+      ? Transaction.find({
+          ...excludeClause,
+          customerId: { $ne: normalizedCustomerId },
+          ipAddress: trimmedIp,
+          timestamp: { $gte: ipWindowStart, $lte: txTimestamp },
+        })
+          .select('customerId ipAddress timestamp')
+          .sort({ timestamp: -1 })
+          .limit(200)
+          .lean()
+      : Promise.resolve([]);
+
+  const [sharedDeviceTransactions, sharedIpTransactions] = await Promise.all([
+    devicePromise,
+    ipPromise,
+  ]);
+
+  return { sharedDeviceTransactions, sharedIpTransactions };
+};
+
+/**
+ * Queries MongoDB for customer's historical transactions and cross-account shared entities, then evaluates fraud risk.
  */
 const analyzeTransactionRisk = async (txData, excludeTransactionId = null) => {
   const txTimestamp = txData.timestamp ? new Date(txData.timestamp) : new Date();
@@ -170,13 +489,16 @@ const analyzeTransactionRisk = async (txData, excludeTransactionId = null) => {
     query._id = { $ne: excludeTransactionId };
   }
 
-  const priorTransactions = await Transaction.find(query)
-    .select('amount deviceId location timestamp')
-    .sort({ timestamp: -1 })
-    .limit(200)
-    .lean();
+  const [priorTransactions, networkContext] = await Promise.all([
+    Transaction.find(query)
+      .select('amount deviceId location latitude longitude timestamp')
+      .sort({ timestamp: -1 })
+      .limit(200)
+      .lean(),
+    fetchSharedEntityTransactions(txData, excludeTransactionId),
+  ]);
 
-  return evaluateRulesAgainstHistory(txData, priorTransactions);
+  return evaluateRulesAgainstHistory(txData, priorTransactions, fraudConfig, networkContext);
 };
 
 /**
@@ -320,9 +642,14 @@ const ensureAlertForHighRiskTransaction = async (transaction, options = {}) =>
   syncAlertForTransaction(transaction, options);
 
 module.exports = {
+  hasValidCoordinates,
+  calculateHaversineDistanceKm,
   classifyRiskLevel,
   getInitialStatusForRisk,
+  evaluateGeoVelocityRule,
+  evaluateSharedEntityRules,
   evaluateRulesAgainstHistory,
+  fetchSharedEntityTransactions,
   analyzeTransactionRisk,
   buildAlertReasons,
   syncAlertForTransaction,

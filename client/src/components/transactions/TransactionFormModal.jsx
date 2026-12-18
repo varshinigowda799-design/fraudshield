@@ -19,6 +19,8 @@ export default function TransactionFormModal({
     amount: '',
     transactionType: 'Transfer',
     location: '',
+    latitude: '',
+    longitude: '',
     deviceId: '',
     ipAddress: '',
     timestamp: '',
@@ -35,6 +37,14 @@ export default function TransactionFormModal({
         amount: editingTransaction.amount ?? '',
         transactionType: editingTransaction.transactionType || 'Transfer',
         location: editingTransaction.location || '',
+        latitude:
+          editingTransaction.latitude !== null && editingTransaction.latitude !== undefined
+            ? String(editingTransaction.latitude)
+            : '',
+        longitude:
+          editingTransaction.longitude !== null && editingTransaction.longitude !== undefined
+            ? String(editingTransaction.longitude)
+            : '',
         deviceId: editingTransaction.deviceId || '',
         ipAddress: editingTransaction.ipAddress || '',
         timestamp: editingTransaction.timestamp
@@ -49,6 +59,8 @@ export default function TransactionFormModal({
         amount: '',
         transactionType: 'Transfer',
         location: 'New York, US',
+        latitude: '40.7128',
+        longitude: '-74.0060',
         deviceId: 'DEV-IPHONE-101',
         ipAddress: '',
         timestamp: new Date().toISOString().slice(0, 16),
@@ -65,7 +77,7 @@ export default function TransactionFormModal({
   };
 
   const applySuspiciousSample = () => {
-    // Targets seeded customer CUST-1001 with anomalous amount, new device, new location, and 02:15 UTC hour
+    // Targets seeded customer CUST-1001 with anomalous amount, new device, new location, coordinates, and 02:15 UTC hour
     const todayUtc = new Date();
     todayUtc.setUTCHours(2, 15, 0, 0);
     setForm({
@@ -73,6 +85,8 @@ export default function TransactionFormModal({
       amount: '6800',
       transactionType: 'Transfer',
       location: 'Zurich, CH',
+      latitude: '47.3769',
+      longitude: '8.5417',
       deviceId: 'DEV-UNKNOWN-X99',
       ipAddress: '198.51.100.142',
       timestamp: todayUtc.toISOString().slice(0, 16),
@@ -91,6 +105,8 @@ export default function TransactionFormModal({
         amount: Number(form.amount),
         transactionType: form.transactionType,
         location: form.location.trim(),
+        latitude: form.latitude.trim() === '' ? null : Number(form.latitude),
+        longitude: form.longitude.trim() === '' ? null : Number(form.longitude),
         deviceId: form.deviceId.trim(),
         ipAddress: form.ipAddress.trim(),
         notes: form.notes.trim(),
@@ -212,6 +228,40 @@ export default function TransactionFormModal({
               onChange={handleChange}
               required
               placeholder="e.g. New York, US"
+              className="input-dark"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Latitude (Optional)
+            </label>
+            <input
+              type="number"
+              name="latitude"
+              step="any"
+              min="-90"
+              max="90"
+              value={form.latitude}
+              onChange={handleChange}
+              placeholder="e.g. 40.7128"
+              className="input-dark"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Longitude (Optional)
+            </label>
+            <input
+              type="number"
+              name="longitude"
+              step="any"
+              min="-180"
+              max="180"
+              value={form.longitude}
+              onChange={handleChange}
+              placeholder="e.g. -74.0060"
               className="input-dark"
             />
           </div>

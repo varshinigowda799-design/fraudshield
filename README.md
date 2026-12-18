@@ -27,7 +27,10 @@ Digital banking and online payment platforms process high volumes of financial t
   - Add transactions (automatically scored on save), view detailed rule breakdowns, re-score existing records, and Admin-only editing of permitted fields.
   - Search by transaction ID, customer ID, location, or device ID; filter by risk level, status, and date range; sort by date, amount, or risk score; server-side pagination.
 - **Explainable Fraud Detection Engine**
-  - Evaluates each transaction against the customer's prior MongoDB history across 5 transparent rules (max score: `100`).
+  - Evaluates each transaction against the customer's prior MongoDB history and cross-account sharing patterns across **8 transparent rules** (score capped at `100`):
+    - High Amount, Rapid Burst, New Location, New Device, Unusual Hour
+    - **Geo-Velocity / Impossible Travel**: Haversine distance & speed calculation between coordinates (safely skipped when coordinates are omitted)
+    - **Shared Device & Shared IP Detection**: Cross-account sharing checks over configurable windows (treats shared public/NAT IPs as a low-weight contextual signal rather than automatic fraud)
   - Missing customer history is **never** treated as proof of fraud.
 - **Fraud Alert Management & In-App Notifications**
   - Automatic duplicate-safe alert generation (`unique` transaction index) for High-Risk transactions (`60–100`).
@@ -83,8 +86,8 @@ fraudshield/
    - Fields: `name`, `email` (unique), `password` (bcrypt hashed, `select: false`), `role` (`admin` | `analyst`), `department`, `isActive`, `lastLogin`.
    - Indexes: unique index on `email`, compound index `{ role: 1, isActive: 1 }`.
 2. **`Transaction`** (`transactions`)
-   - Fields: `transactionId` (unique), `customerId`, `amount`, `transactionType`, `location`, `deviceId`, `ipAddress`, `timestamp`, `riskScore` (0–100), `riskLevel` (`Low` | `Medium` | `High`), `status` (`Approved` | `Under Review` | `Flagged` | `Confirmed Fraud` | `Cleared` | `Blocked`), `triggeredRules[]`, `notes`, `createdBy` (`ObjectId -> User`).
-   - Indexes: `{ customerId: 1, timestamp: -1 }`, `{ riskLevel: 1, status: 1 }`, `{ timestamp: -1 }`.
+   - Fields: `transactionId` (unique), `customerId`, `amount`, `transactionType`, `location`, `latitude` (optional `-90..90`), `longitude` (optional `-180..180`), `deviceId`, `ipAddress`, `timestamp`, `riskScore` (0–100), `riskLevel` (`Low` | `Medium` | `High`), `status` (`Approved` | `Under Review` | `Flagged` | `Confirmed Fraud` | `Cleared` | `Blocked`), `triggeredRules[]` (`ruleCode`, `ruleName`, `points`, `description`, `details`), `notes`, `createdBy` (`ObjectId -> User`).
+   - Indexes: `{ customerId: 1, timestamp: -1 }`, `{ riskLevel: 1, status: 1 }`, `{ timestamp: -1 }`, `{ deviceId: 1, timestamp: -1 }`, `{ ipAddress: 1, timestamp: -1 }`.
 3. **`Alert`** (`alerts`)
    - Fields: `alertId` (unique), `transaction` (`ObjectId -> Transaction`, **unique index prevents duplicates**), `customerId`, `severity`, `riskScore`, `reasons[]`, `status` (`Open` | `Investigating` | `Confirmed Fraud` | `False Positive` | `Resolved`), `assignedTo` (`ObjectId -> User`), `isRead`, `readAt`, `resolvedAt`.
    - Indexes: `{ status: 1, severity: 1, createdAt: -1 }`.
@@ -100,10 +103,13 @@ Every new transaction is evaluated against the customer's historical transaction
 
 | Rule | Condition | Points |
 | :--- | :--- | :---: |
+| **Impossible Travel (Geo-Velocity)** | Both current and recent prior tx have coordinates, `distance >= 100 km`, and implied travel speed `> 900 km/h` (Haversine). Safely skipped if coordinates are missing. | **+35** |
 | **Unusually High Amount** | With history: `amount >= max(customerAvg * 3, 2500)`. Without history: only if `amount >= 10000`. | **+30** |
 | **Multiple Rapid Transactions** | `>= 3` prior customer transactions within `10` minutes of the transaction timestamp. | **+25** |
+| **Shared Device Across Accounts** | Same `deviceId` used by `>= 1` other customer account within `168` hours (7 days). | **+25** |
 | **New Location Detected** | Customer has prior history and normalized `location` has never been seen before. | **+20** |
 | **New Device Detected** | Customer has prior history and `deviceId` has never been seen before. | **+15** |
+| **Shared IP Indicator** | Same `ipAddress` used by other accounts within `168` hours (`+10` baseline; `+20` if `>= 2` other accounts within `60` min). Never treated as fraud alone (protects public/NAT IPs). | **+10 / +20** |
 | **Unusual Transaction Time** | Transaction occurs between `00:00` and `04:59` UTC. | **+10** |
 
 - **Maximum Score**: Capped at `100`.
@@ -128,9 +134,9 @@ Every new transaction is evaluated against the customer's historical transaction
 - `GET /api/transactions` — List transactions with search, filters, sorting, and pagination
 - `GET /api/transactions/:id` — Get transaction details and linked alert
 - `GET /api/transactions/customer/:customerId/history` — Get customer historical spending & devices
-- `POST /api/transactions` — Create transaction, run fraud engine, auto-generate alert if High Risk
-- `PUT /api/transactions/:id` — Edit permitted transaction fields *(Admin only)*
-- `POST /api/transactions/:id/analyze` — Re-run fraud scoring on an existing transaction
+- `POST /api/transactions` — Create transaction (supports optional `latitude` / `longitude`), run fraud engine (including Haversine geo-velocity and shared device/IP checks), auto-generate alert if High Risk
+- `PUT /api/transactions/:id` — Edit permitted transaction fields including coordinates *(Admin only)*; re-evaluates score and synchronizes linked alerts
+- `POST /api/transactions/:id/analyze` — Re-run fraud scoring on an existing transaction and synchronize linked alerts
 
 ### Alerts & Notifications (`/api/alerts`) *(Protected: Admin, Analyst)*
 - `GET /api/alerts` — List alerts with severity, status, search, and pagination
@@ -142,7 +148,7 @@ Every new transaction is evaluated against the customer's historical transaction
 
 ### Investigations (`/api/investigations`) *(Protected: Admin, Analyst)*
 - `GET /api/investigations/queue` — List Medium/High-risk & flagged cases
-- `GET /api/investigations/:transactionId` — Full case dossier (transaction, alert, baseline, history, logs)
+- `GET /api/investigations/:transactionId` — Full case dossier (transaction, coordinates, alert, baseline, history, `networkContext` shared device/IP accounts, logs)
 - `POST /api/investigations/:transactionId/logs` — Add investigation note and/or decision
 
 ### Analytics (`/api/analytics`) *(Protected: Admin, Analyst)*

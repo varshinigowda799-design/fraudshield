@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, SearchCheck, AlertTriangle } from 'lucide-react';
+import { ShieldCheck, SearchCheck, AlertTriangle, Globe, Share2 } from 'lucide-react';
 import Modal from '../common/Modal';
 import RiskBadge from '../common/RiskBadge';
 import StatusBadge from '../common/StatusBadge';
@@ -9,6 +9,16 @@ export default function TransactionDetailModal({ transaction, onClose }) {
   const navigate = useNavigate();
 
   if (!transaction) return null;
+
+  const hasCoordinates =
+    transaction.latitude !== null &&
+    transaction.latitude !== undefined &&
+    transaction.longitude !== null &&
+    transaction.longitude !== undefined;
+
+  const geoRule = transaction.triggeredRules?.find((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL');
+  const sharedDeviceRule = transaction.triggeredRules?.find((r) => r.ruleCode === 'SHARED_DEVICE');
+  const sharedIpRule = transaction.triggeredRules?.find((r) => r.ruleCode === 'SHARED_IP');
 
   return (
     <Modal
@@ -56,7 +66,50 @@ export default function TransactionDetailModal({ transaction, onClose }) {
               {transaction.ipAddress || 'Not provided'}
             </span>
           </div>
+          <div className="p-3 rounded-xl bg-[#070d1d] border border-slate-800/80 sm:col-span-2">
+            <span className="text-xs text-slate-400 block">Coordinates (Lat / Lon)</span>
+            <span className="font-mono text-xs text-slate-100">
+              {hasCoordinates
+                ? `${Number(transaction.latitude).toFixed(4)}, ${Number(transaction.longitude).toFixed(4)}`
+                : 'Not provided (Geo-velocity safely skipped)'}
+            </span>
+          </div>
         </div>
+
+        {(geoRule || sharedDeviceRule || sharedIpRule) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {geoRule && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                  <Globe className="h-4 w-4" />
+                  <span>Geo-Velocity Alert (+{geoRule.points} pts)</span>
+                </div>
+                <p className="text-xs text-slate-300">
+                  {geoRule.details?.distanceKm !== undefined
+                    ? `${geoRule.details.distanceKm} km in ${geoRule.details.elapsedMinutes} min`
+                    : geoRule.description}
+                </p>
+              </div>
+            )}
+
+            {(sharedDeviceRule || sharedIpRule) && (
+              <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/30 space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-blue-300">
+                  <Share2 className="h-4 w-4" />
+                  <span>Cross-Account Sharing</span>
+                </div>
+                <p className="text-xs text-slate-300">
+                  {sharedDeviceRule
+                    ? `Device shared with ${sharedDeviceRule.details?.otherCustomerCount ?? 'multiple'} other account(s). `
+                    : ''}
+                  {sharedIpRule
+                    ? `IP shared with ${sharedIpRule.details?.otherCustomerCount ?? 'multiple'} other account(s).`
+                    : ''}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
 
         <div>
           <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">
