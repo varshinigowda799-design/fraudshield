@@ -1,7 +1,9 @@
+const crypto = require('crypto');
 const User = require('../models/User');
 const generateToken = require('../utils/generateToken');
 const { sanitizeText } = require('../utils/sanitize');
 const { isProductionEnv, isDefaultDemoCredential } = require('../config/demoConfig');
+const { sendPasswordResetEmail, isSmtpConfigured } = require('../services/emailService');
 
 /**
  * @desc    Register a new analyst user
@@ -227,9 +229,110 @@ const updateUserRole = async (req, res, next) => {
   }
 };
 
+/**
+ * @desc    Safe stateless logout acknowledgement (client clears JWT)
+ * @route   POST /api/auth/logout
+ * @access  Private
+ */
+const logout = async (req, res) => {
+  return res.status(200).json({
+    success: true,
+    message: 'Logged out successfully. Please clear your client authentication token.',
+  });
+};
+
+/**
+ * @desc    Request password reset link (never reveals whether email exists)
+ * @route   POST /api/auth/forgot-password
+ * @access  Public
+ */
+const forgotPassword = async (req, res, next) => {
+  try {
+    const email = String(req.body.email).trim().toLowerCase();
+    const genericResponse = {
+      success: true,
+      message: 'If an account with that email exists, a password reset link has been sent.',
+    };
+
+    const user = await User.findOne({ email, isActive: true });
+    if (!user) {
+      return res.status(200).json(genericResponse);
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresMinutes = Math.max(5, parseInt(process.env.PASSWORD_RESET_EXPIRES_MINUTES, 10) || 15);
+
+    user.passwordResetTokenHash = tokenHash;
+    user.passwordResetExpiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
+    await user.save({ validateBeforeSave: false });
+
+    const clientBase = (process.env.CLIENT_URL || 'http://localhost:5173')
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '');
+    const resetUrl = `${clientBase}/reset-password?token=${rawToken}`;
+
+    await sendPasswordResetEmail({
+      to: user.email,
+      resetUrl,
+      expiresMinutes,
+    });
+
+    // Safe development-only helper when SMTP is not configured; never expose token in production
+    if (!isProductionEnv() && !isSmtpConfigured() && process.env.NODE_ENV === 'development') {
+      genericResponse.devNote = 'SMTP not configured in development mode.';
+    }
+
+    return res.status(200).json(genericResponse);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Reset password using a single-use hashed token
+ * @route   POST /api/auth/reset-password
+ * @access  Public
+ */
+const resetPassword = async (req, res, next) => {
+  try {
+    const { token, password } = req.body;
+    const tokenHash = crypto.createHash('sha256').update(String(token)).digest('hex');
+
+    const user = await User.findOne({
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: new Date() },
+      isActive: true,
+    }).select('+passwordResetTokenHash +passwordResetExpiresAt');
+
+    if (!user) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password reset token is invalid or has expired.',
+      });
+    }
+
+    user.password = password;
+    user.passwordResetTokenHash = null;
+    user.passwordResetExpiresAt = null;
+    await user.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Password has been reset successfully. You may now sign in.',
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   register,
   login,
+  logout,
+  forgotPassword,
+  resetPassword,
   getMe,
   getAnalysts,
   getUsers,

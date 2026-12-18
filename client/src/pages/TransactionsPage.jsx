@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CheckCircle2,
+  Download,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
@@ -105,6 +106,33 @@ export default function TransactionsPage() {
     }
   };
 
+  const handleExportCsv = async () => {
+    try {
+      const params = {};
+      if (filters.search.trim()) params.search = filters.search.trim();
+      if (filters.riskLevel) params.riskLevel = filters.riskLevel;
+      if (filters.status) params.status = filters.status;
+      if (filters.startDate) params.startDate = filters.startDate;
+      if (filters.endDate) params.endDate = filters.endDate;
+
+      const res = await axiosClient.get('/transactions/export/csv', {
+        params,
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'text/csv;charset=utf-8;' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'FraudShield_Transactions.csv');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      setBanner('Transactions exported to CSV.');
+    } catch (err) {
+      setBanner(err.response?.data?.message || 'Failed to export CSV.');
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -114,17 +142,23 @@ export default function TransactionsPage() {
             Monitor, search, filter, and score financial transactions with explainable rules.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setEditingTx(null);
-            setFormOpen(true);
-          }}
-          className="btn-primary"
-        >
-          <Plus className="h-4 w-4" />
-          Add Transaction
-        </button>
+        <div className="flex items-center gap-2.5">
+          <button type="button" onClick={handleExportCsv} className="btn-secondary">
+            <Download className="h-4 w-4" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingTx(null);
+              setFormOpen(true);
+            }}
+            className="btn-primary"
+          >
+            <Plus className="h-4 w-4" />
+            Add Transaction
+          </button>
+        </div>
       </div>
 
       {banner && (

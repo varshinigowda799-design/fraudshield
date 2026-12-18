@@ -4,6 +4,7 @@ const {
   getInvestigationQueue,
   getInvestigationDetails,
   addInvestigationLog,
+  exportInvestigationPdf,
 } = require('../controllers/investigationController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 const validateRequest = require('../middleware/validateMiddleware');
@@ -13,6 +14,7 @@ const router = express.Router();
 router.use(protect, authorize('admin', 'analyst'));
 
 router.get('/queue', getInvestigationQueue);
+router.get('/:transactionId/export/pdf', exportInvestigationPdf);
 router.get('/:transactionId', getInvestigationDetails);
 
 router.post(

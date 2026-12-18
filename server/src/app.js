@@ -11,6 +11,7 @@ const investigationRoutes = require('./routes/investigationRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
 const settingsRoutes = require('./routes/settingsRoutes');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
+const { generalApiLimiter } = require('./middleware/rateLimitMiddleware');
 
 const app = express();
 
@@ -70,6 +71,7 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+app.use('/api', generalApiLimiter);
 app.use('/api/auth', authRoutes);
 app.use('/api/transactions', transactionRoutes);
 app.use('/api/alerts', alertRoutes);

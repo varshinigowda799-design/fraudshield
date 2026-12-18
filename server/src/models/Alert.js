@@ -63,6 +63,19 @@ const alertSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    emailNotificationSent: {
+      type: Boolean,
+      default: false,
+    },
+    emailNotificationSentAt: {
+      type: Date,
+      default: null,
+    },
+    emailNotificationStatus: {
+      type: String,
+      enum: ['pending', 'sent', 'skipped', 'failed'],
+      default: 'pending',
+    },
   },
   {
     timestamps: true,

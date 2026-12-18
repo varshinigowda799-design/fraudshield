@@ -8,6 +8,7 @@ const {
   buildFraudNetworkGraph,
 } = require('../services/fraudDetectionService');
 const { sanitizeText } = require('../utils/sanitize');
+const { streamInvestigationPdf } = require('../services/exportService');
 
 const resolveTransaction = async (identifier) => {
   if (mongoose.Types.ObjectId.isValid(identifier)) {
@@ -230,8 +231,38 @@ const addInvestigationLog = async (req, res, next) => {
   }
 };
 
+/**
+ * @desc    Export PDF investigation report for a transaction
+ * @route   GET /api/investigations/:transactionId/export/pdf
+ * @access  Private (Admin, Analyst)
+ */
+const exportInvestigationPdf = async (req, res, next) => {
+  try {
+    const transaction = await resolveTransaction(req.params.transactionId);
+    if (!transaction) {
+      return res.status(404).json({
+        success: false,
+        message: 'Transaction not found for PDF export.',
+      });
+    }
+
+    const [alert, logs] = await Promise.all([
+      Alert.findOne({ transaction: transaction._id }).lean(),
+      InvestigationLog.find({ transaction: transaction._id })
+        .sort({ createdAt: 1 })
+        .populate('investigator', 'name role')
+        .lean(),
+    ]);
+
+    return streamInvestigationPdf(res, { transaction, alert, logs });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   getInvestigationQueue,
   getInvestigationDetails,
   addInvestigationLog,
+  exportInvestigationPdf,
 };

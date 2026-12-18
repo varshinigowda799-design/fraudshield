@@ -4,17 +4,16 @@ const dotenv = require('dotenv');
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const app = require('./app');
-const { connectDB } = require('./config/db');
+const { connectDB, disconnectDB } = require('./config/db');
+const { validateEnv } = require('./config/envValidator');
 
 const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
   try {
-    if (
-      process.env.NODE_ENV === 'production' &&
-      (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)
-    ) {
-      throw new Error('JWT_SECRET must be set to at least 32 characters in production.');
+    const envCheck = validateEnv(process.env);
+    if (!envCheck.valid) {
+      throw new Error(`Environment validation failed: ${envCheck.errors.join(' ')}`);
     }
 
     await connectDB();
@@ -29,9 +28,20 @@ const startServer = async () => {
       await seedDemoData({ silent: false });
     }
 
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`FraudShield API server running on port ${PORT} (${process.env.NODE_ENV || 'development'})`);
     });
+
+    const shutdown = async (signal) => {
+      console.log(`Received ${signal}. Closing server gracefully...`);
+      server.close(async () => {
+        await disconnectDB().catch(() => {});
+        process.exit(0);
+      });
+    };
+
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
   } catch (error) {
     console.error('Failed to start FraudShield server:', error.message);
     process.exit(1);

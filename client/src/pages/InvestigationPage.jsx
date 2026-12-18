@@ -13,6 +13,7 @@ import {
   Share2,
   Network,
   Clock,
+  Download,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import RiskBadge from '../components/common/RiskBadge';
@@ -139,6 +140,26 @@ export default function InvestigationPage() {
       ? 'bg-orange-500'
       : 'bg-emerald-500';
 
+  const handleExportPdf = async () => {
+    if (!tx?._id) return;
+    try {
+      const res = await axiosClient.get(`/investigations/${tx._id}/export/pdf`, {
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `FraudShield_Report_${tx.transactionId}.pdf`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      setFeedback('PDF investigation report downloaded.');
+    } catch (err) {
+      setFeedback(err.response?.data?.message || 'Failed to export PDF report.');
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div>
@@ -232,9 +253,19 @@ export default function InvestigationPage() {
                       {formatDateTime(tx.timestamp)} • {tx.location}
                     </p>
                   </div>
-                  <div className="text-left sm:text-right">
-                    <p className="text-xs text-slate-400">Transaction Amount</p>
-                    <p className="text-2xl font-bold text-white">{formatCurrency(tx.amount)}</p>
+                  <div className="text-left sm:text-right space-y-2">
+                    <div>
+                      <p className="text-xs text-slate-400">Transaction Amount</p>
+                      <p className="text-2xl font-bold text-white">{formatCurrency(tx.amount)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleExportPdf}
+                      className="btn-secondary py-1.5 px-3 text-xs"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Export PDF Report
+                    </button>
                   </div>
                 </div>
 

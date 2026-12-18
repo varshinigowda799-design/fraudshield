@@ -59,6 +59,9 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = () => {
+    if (localStorage.getItem('fraudshield_token')) {
+      axiosClient.post('/auth/logout').catch(() => {});
+    }
     localStorage.removeItem('fraudshield_token');
     localStorage.removeItem('fraudshield_user');
     setToken(null);

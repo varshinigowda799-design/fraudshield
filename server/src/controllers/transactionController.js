@@ -8,6 +8,7 @@ const {
   buildFraudNetworkGraph,
 } = require('../services/fraudDetectionService');
 const { escapeRegex, sanitizeText, generateReadableId } = require('../utils/sanitize');
+const { buildTransactionsCsv } = require('../services/exportService');
 
 /**
  * Helper to look up a transaction by MongoDB _id or transactionId code.
@@ -465,6 +466,63 @@ const getCustomerHistory = async (req, res, next) => {
   }
 };
 
+/**
+ * @desc    Export filtered transactions as formula-injection-safe CSV
+ * @route   GET /api/transactions/export/csv
+ * @access  Private (Admin, Analyst)
+ */
+const exportTransactionsCsv = async (req, res, next) => {
+  try {
+    const { search = '', riskLevel, status, startDate, endDate } = req.query;
+    const query = {};
+
+    if (search.trim()) {
+      const safeSearch = new RegExp(escapeRegex(search.trim()), 'i');
+      query.$or = [
+        { transactionId: safeSearch },
+        { location: safeSearch },
+        { deviceId: safeSearch },
+      ];
+    }
+
+    if (riskLevel && ['Low', 'Medium', 'High'].includes(riskLevel)) {
+      query.riskLevel = riskLevel;
+    }
+
+    if (
+      status &&
+      ['Approved', 'Under Review', 'Flagged', 'Confirmed Fraud', 'Cleared', 'Blocked'].includes(
+        status
+      )
+    ) {
+      query.status = status;
+    }
+
+    if (startDate || endDate) {
+      query.timestamp = {};
+      if (startDate) query.timestamp.$gte = new Date(startDate);
+      if (endDate) {
+        const end = new Date(endDate);
+        if (endDate.length <= 10) end.setUTCHours(23, 59, 59, 999);
+        query.timestamp.$lte = end;
+      }
+    }
+
+    const transactions = await Transaction.find(query)
+      .select('transactionId amount transactionType riskScore riskLevel status location triggeredRules timestamp')
+      .sort({ timestamp: -1 })
+      .limit(1000)
+      .lean();
+
+    const csv = buildTransactionsCsv(transactions);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="FraudShield_Transactions.csv"');
+    return res.status(200).send(csv);
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   getTransactions,
   getTransactionById,
@@ -472,4 +530,5 @@ module.exports = {
   updateTransaction,
   reanalyzeTransaction,
   getCustomerHistory,
+  exportTransactionsCsv,
 };

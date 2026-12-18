@@ -302,6 +302,35 @@ npm run build
 
 ---
 
+## Security Hardening, Exports & Backup Recovery
+
+### Security Improvements
+- **API Rate Limiting (`express-rate-limit`)**: General API limiter (`300 req / 15m`), strict limiters on `/api/auth/login` (`10 / 15m`), `/api/auth/register` (`5 / 15m`), and password reset routes (`5 / 15m`), returning HTTP `429`. Uses `app.set('trust proxy', 1)` for Render/reverse proxies.
+- **Production Environment Validation (`envValidator.js`)**: Rejects missing/weak `JWT_SECRET` (`< 32` chars or default placeholders), invalid `MONGO_URI`, `USE_IN_MEMORY_DB=true`, or wildcard `CLIENT_URL=*` in production, plus graceful `SIGTERM`/`SIGINT` shutdown.
+- **Password Reset Workflow**: `POST /api/auth/forgot-password` and `POST /api/auth/reset-password` store only SHA-256 hashed single-use tokens with short expiry (`15` min default), prevent account enumeration, never log raw tokens, and skip cleanly when SMTP is unconfigured.
+- **High-Risk Email Notifications**: Sends duplicate-safe alert notifications via `nodemailer` when new High-Risk alerts are created, recording `emailNotificationSent` / `emailNotificationStatus` on `Alert` without failing transaction creation on mail errors.
+- **Report Exports (RBAC + CSV Injection Protection)**:
+  - `GET /api/transactions/export/csv` — Escapes formula-leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`) to neutralize spreadsheet formula injection.
+  - `GET /api/investigations/:transactionId/export/pdf` — Streams a formatted PDF investigation report using `pdfkit`.
+
+### MongoDB Backup & Recovery (Atlas + `mongodump`)
+- **Atlas Continuous / Scheduled Backups**: Enable **Cloud Backups** in MongoDB Atlas (`Cluster0` → **Backup**), recommended daily snapshots with 7–30 day retention for production clusters.
+- **Manual Backup (`mongodump`)**:
+  ```bash
+  mongodump --uri="$MONGO_URI" --out="./backups/fraudshield_$(date +%Y%m%d)"
+  ```
+- **Manual Restore (`mongorestore`)**:
+  ```bash
+  mongorestore --uri="$MONGO_URI" --nsInclude="fraudshield.*" "./backups/fraudshield_YYYYMMDD"
+  ```
+- *Never commit backup dumps or `.env` credentials to GitHub.*
+
+### Dependency Audit Notes
+- **Server (`npm audit` in `server/`)**: Reported transitive advisories on `mongodb` (`mongoose@8` / `mongodb-memory-server@10`, fix requires major upgrade `mongoose@9` / `mongodb-memory-server@12`) and `minimatch` (via dev-only `nodemon`). Skipped `npm audit fix --force` to avoid breaking changes.
+- **Client (`npm audit` in `client/`)**: Reported `react-router` advisories via `react-router-dom@6` (fix requires major upgrade to `react-router-dom@7`). Skipped `--force` to preserve React Router v6 compatibility.
+
+---
+
 ## Known Limitations
 
 - **Rule-Based Engine (No Trained ML Model)**: Fraud scoring uses deterministic, configurable rules rather than an adaptive machine learning classifier.

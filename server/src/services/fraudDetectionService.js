@@ -2,8 +2,10 @@ const Transaction = require('../models/Transaction');
 const Alert = require('../models/Alert');
 const InvestigationLog = require('../models/InvestigationLog');
 const FraudRuleSettings = require('../models/FraudRuleSettings');
+const User = require('../models/User');
 const fraudConfig = require('../config/fraudConfig');
 const { escapeRegex, generateReadableId } = require('../utils/sanitize');
+const { sendHighRiskAlertEmail } = require('./emailService');
 
 const EARTH_RADIUS_KM = 6371;
 
@@ -967,6 +969,39 @@ const syncAlertForTransaction = async (
         status: 'Open',
         isRead: false,
       });
+
+      // Notify authorized active admins/analysts without failing transaction creation
+      if (!alert.emailNotificationSent) {
+        try {
+          const authorizedUsers = await User.find({
+            isActive: true,
+            role: { $in: ['admin', 'analyst'] },
+          })
+            .select('email')
+            .lean();
+          const recipients = authorizedUsers.map((u) => u.email).filter(Boolean);
+          const mailResult = await sendHighRiskAlertEmail({
+            recipients,
+            alert,
+            transaction,
+          });
+
+          if (mailResult.delivered) {
+            alert.emailNotificationSent = true;
+            alert.emailNotificationSentAt = new Date();
+            alert.emailNotificationStatus = 'sent';
+          } else if (mailResult.skipped) {
+            alert.emailNotificationStatus = 'skipped';
+          } else {
+            alert.emailNotificationStatus = 'failed';
+          }
+          await alert.save();
+        } catch {
+          alert.emailNotificationStatus = 'failed';
+          await alert.save().catch(() => {});
+        }
+      }
+
       return { alert, created: true, updated: false };
     } catch (error) {
       // Handle concurrent duplicate creation gracefully via unique index

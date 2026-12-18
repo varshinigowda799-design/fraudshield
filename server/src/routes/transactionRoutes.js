@@ -7,6 +7,7 @@ const {
   updateTransaction,
   reanalyzeTransaction,
   getCustomerHistory,
+  exportTransactionsCsv,
 } = require('../controllers/transactionController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 const validateRequest = require('../middleware/validateMiddleware');
@@ -38,6 +39,7 @@ const optionalCoordinate = (fieldName, min, max) =>
 router.use(protect, authorize('admin', 'analyst'));
 
 router.get('/', getTransactions);
+router.get('/export/csv', exportTransactionsCsv);
 router.get('/customer/:customerId/history', getCustomerHistory);
 router.get('/:id', getTransactionById);
 
