@@ -226,16 +226,8 @@ npm run build
 
 ## AI Development Experience (Code0)
 
-> *Note: Complete the 3–5 activities below based on your hands-on usage of the **Code0 VS Code Extension** (`frigga.code0`) before submitting your GitHub repository.*
-
-
 ### How Code0 Assisted Development
-- Used the **Code0** VS Code extension (`https://marketplace.visualstudio.com/items?itemName=frigga.code0`) during development to review code structure, accelerate API/component checks, and validate test coverage.
--I used the Code0 VS Code extension while building and reviewing FraudShield to understand edge cases in the fraud scoring logic, double-check API validation and error handling, improve UI components, and verify test coverage.
-
-### Specific Development Tasks Using Code0
-### How Code0 Assisted Development
-I used the **Code0** VS Code extension (`frigga.code0`) to review edge cases in the fraud scoring service, verify API validation and RBAC security, refine frontend components, and double-check database testing.
+I used the **Code0** VS Code extension (`https://marketplace.visualstudio.com/items?itemName=frigga.code0`) to review edge cases in the fraud scoring service, verify API validation and RBAC security, refine frontend components, and double-check database testing.
 
 ### Specific Development Tasks Using Code0
 1. **Fraud Scoring Edge Cases (`server/src/services/fraudDetectionService.js`)**
