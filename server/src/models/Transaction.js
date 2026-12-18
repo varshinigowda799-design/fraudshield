@@ -109,9 +109,11 @@ const transactionSchema = new mongoose.Schema(
 );
 
 transactionSchema.index({ customerId: 1, timestamp: -1 });
+transactionSchema.index({ customerId: 1, timestamp: -1, latitude: 1, longitude: 1 });
 transactionSchema.index({ riskLevel: 1, status: 1 });
 transactionSchema.index({ timestamp: -1 });
 transactionSchema.index({ deviceId: 1, timestamp: -1 });
 transactionSchema.index({ ipAddress: 1, timestamp: -1 });
+transactionSchema.index({ 'triggeredRules.ruleCode': 1, timestamp: -1 });
 
 module.exports = mongoose.model('Transaction', transactionSchema);

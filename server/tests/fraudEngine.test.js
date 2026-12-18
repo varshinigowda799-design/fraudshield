@@ -291,3 +291,183 @@ test('detects shared devices and treats shared public IPs as low-weight non-frau
   assert.ok(sharedDeviceAndBurstIp.triggeredRules.some((r) => r.ruleCode === 'SHARED_DEVICE'));
   assert.ok(sharedDeviceAndBurstIp.triggeredRules.some((r) => r.ruleCode === 'SHARED_IP'));
 });
+
+test('Geo-velocity rejects invalid coordinates, invalid timestamps, and ignores transactions outside lookback window', () => {
+  const baseTime = new Date('2026-12-10T14:00:00.000Z').getTime();
+
+  // Invalid lat/lon (>90, >180, NaN) handled safely without crashing or triggering
+  const invalidCoords = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-INV-GEO',
+      amount: 100,
+      deviceId: 'DEV-1',
+      location: 'Unknown',
+      latitude: 120,
+      longitude: -220,
+      timestamp: new Date(baseTime + 10 * 60 * 1000),
+    },
+    [
+      {
+        transactionId: 'TX-PRIOR-1',
+        amount: 100,
+        deviceId: 'DEV-1',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(baseTime),
+      },
+    ]
+  );
+  assert.ok(!invalidCoords.triggeredRules.some((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL'));
+
+  // Invalid timestamp handled safely without crashing or triggering time/geo rules
+  const invalidTs = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-INV-TS',
+      amount: 100,
+      deviceId: 'DEV-1',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      timestamp: 'not-a-valid-date',
+    },
+    [
+      {
+        transactionId: 'TX-PRIOR-2',
+        amount: 100,
+        deviceId: 'DEV-1',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(baseTime),
+      },
+    ]
+  );
+  assert.ok(!invalidTs.triggeredRules.some((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL'));
+  assert.ok(!invalidTs.triggeredRules.some((r) => r.ruleCode === 'UNUSUAL_TIME'));
+  assert.ok(!invalidTs.triggeredRules.some((r) => r.ruleCode === 'RAPID_TRANSACTIONS'));
+
+  // Outside configured 72h lookback window (80 hours ago) should NOT trigger impossible travel
+  const outsideWindow = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-OLD-GEO',
+      amount: 100,
+      deviceId: 'DEV-1',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      timestamp: new Date(baseTime + 80 * 60 * 60 * 1000),
+    },
+    [
+      {
+        transactionId: 'TX-PRIOR-OLD',
+        amount: 100,
+        deviceId: 'DEV-1',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(baseTime),
+      },
+    ]
+  );
+  assert.ok(!outsideWindow.triggeredRules.some((r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL'));
+});
+
+test('Shared entity rules handle missing deviceId, missing ipAddress, single-customer devices, and out-of-window activity safely', () => {
+  const now = new Date('2026-12-10T15:00:00.000Z').getTime();
+
+  // Missing deviceId and IP address -> no crash, no false shared trigger
+  const missingEntity = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-MISS',
+      amount: 100,
+      deviceId: '',
+      ipAddress: '',
+      location: 'Boston, US',
+      timestamp: new Date(now),
+    },
+    [],
+    fraudConfig,
+    {
+      sharedDeviceTransactions: [{ customerId: 'CUST-OTHER', deviceId: '', timestamp: new Date(now) }],
+      sharedIpTransactions: [{ customerId: 'CUST-OTHER', ipAddress: '', timestamp: new Date(now) }],
+    }
+  );
+  assert.equal(missingEntity.riskScore, 0);
+  assert.equal(missingEntity.triggeredRules.length, 0);
+
+  // Same customer using same device/IP + out-of-window (>168h) activity from another customer -> 0 triggers
+  const singleCustomerAndExpired = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-SOLO',
+      amount: 100,
+      deviceId: 'DEV-SOLO',
+      ipAddress: '198.51.100.10',
+      location: 'Boston, US',
+      timestamp: new Date(now),
+    },
+    [],
+    fraudConfig,
+    {
+      sharedDeviceTransactions: [
+        { customerId: 'CUST-SOLO', deviceId: 'DEV-SOLO', timestamp: new Date(now - 1000) },
+        { customerId: 'CUST-EXPIRED', deviceId: 'DEV-SOLO', timestamp: new Date(now - 200 * 60 * 60 * 1000) },
+      ],
+      sharedIpTransactions: [
+        { customerId: 'CUST-SOLO', ipAddress: '198.51.100.10', timestamp: new Date(now - 1000) },
+        { customerId: 'CUST-EXPIRED', ipAddress: '198.51.100.10', timestamp: new Date(now - 200 * 60 * 60 * 1000) },
+      ],
+    }
+  );
+  assert.equal(singleCustomerAndExpired.riskScore, 0);
+  assert.equal(singleCustomerAndExpired.triggeredRules.length, 0);
+});
+
+test('buildRuntimeConfig clamps corrupted settings and disabled rules never trigger', () => {
+  const customConfig = fraudConfig.buildRuntimeConfig({
+    impossibleTravel: { enabled: false, points: 999, maxSpeedKmh: -10 },
+    sharedDevice: { enabled: false, points: 50 },
+    sharedIp: { enabled: false, points: 10 },
+    highAmount: { enabled: false, points: 30 },
+    rapidTransactions: { enabled: false, points: 25 },
+    newDevice: { enabled: false, points: 15 },
+    newLocation: { enabled: false, points: 20 },
+    unusualTime: { enabled: false, points: 10 },
+  });
+
+  // Clamping verification
+  assert.equal(customConfig.rules.IMPOSSIBLE_TRAVEL.points, 100);
+  assert.equal(customConfig.rules.IMPOSSIBLE_TRAVEL.maxSpeedKmh, 50);
+
+  const now = new Date('2026-12-10T02:00:00.000Z').getTime();
+  const allDisabledResult = evaluateRulesAgainstHistory(
+    {
+      customerId: 'CUST-DISABLED',
+      amount: 99999,
+      deviceId: 'DEV-NEW',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      ipAddress: '203.0.113.99',
+      timestamp: new Date(now),
+    },
+    [
+      {
+        amount: 50,
+        deviceId: 'DEV-OLD',
+        location: 'New York, US',
+        latitude: 40.7128,
+        longitude: -74.006,
+        timestamp: new Date(now - 5 * 60 * 1000),
+      },
+    ],
+    customConfig,
+    {
+      sharedDeviceTransactions: [{ customerId: 'CUST-OTHER', deviceId: 'DEV-NEW', timestamp: new Date(now - 1000) }],
+      sharedIpTransactions: [{ customerId: 'CUST-OTHER', ipAddress: '203.0.113.99', timestamp: new Date(now - 1000) }],
+    }
+  );
+
+  assert.equal(allDisabledResult.riskScore, 0);
+  assert.equal(allDisabledResult.triggeredRules.length, 0);
+});

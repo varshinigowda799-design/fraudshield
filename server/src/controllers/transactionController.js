@@ -4,6 +4,8 @@ const Alert = require('../models/Alert');
 const {
   analyzeTransactionRisk,
   syncAlertForTransaction,
+  buildSharingTimeline,
+  buildFraudNetworkGraph,
 } = require('../services/fraudDetectionService');
 const { escapeRegex, sanitizeText, generateReadableId } = require('../utils/sanitize');
 
@@ -137,12 +139,20 @@ const getTransactionById = async (req, res, next) => {
       });
     }
 
-    const [alert, customerTxCount] = await Promise.all([
+    const [alert, customerTxCount, customerHistory, sharingTimeline] = await Promise.all([
       Alert.findOne({ transaction: transaction._id })
         .populate('assignedTo', 'name email role')
         .lean(),
       Transaction.countDocuments({ customerId: transaction.customerId }),
+      Transaction.find({ customerId: transaction.customerId })
+        .select('transactionId customerId deviceId ipAddress location amount riskScore riskLevel status timestamp')
+        .sort({ timestamp: -1 })
+        .limit(20)
+        .lean(),
+      buildSharingTimeline(transaction),
     ]);
+
+    const networkGraph = buildFraudNetworkGraph(transaction, customerHistory, sharingTimeline);
 
     return res.status(200).json({
       success: true,
@@ -150,6 +160,8 @@ const getTransactionById = async (req, res, next) => {
         transaction,
         alert,
         customerTransactionCount: customerTxCount,
+        sharingTimeline,
+        networkGraph,
       },
     });
   } catch (error) {

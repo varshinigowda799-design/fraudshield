@@ -10,6 +10,7 @@ const routeTitles = {
   '/investigations': 'Investigation Center',
   '/analytics': 'Fraud Risk Analytics',
   '/team': 'Team & Role Management',
+  '/settings': 'Admin Fraud Rule Configuration',
 };
 
 export default function AppLayout() {

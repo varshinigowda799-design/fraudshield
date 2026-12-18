@@ -6,6 +6,7 @@ import {
   SearchCheck,
   BarChart3,
   Users,
+  Sliders,
   ShieldCheck,
   X,
   LogOut,
@@ -19,6 +20,7 @@ const navItems = [
   { to: '/investigations', label: 'Investigation Center', icon: SearchCheck },
   { to: '/analytics', label: 'Fraud Analytics', icon: BarChart3 },
   { to: '/team', label: 'Team & Roles', icon: Users, adminOnly: true },
+  { to: '/settings', label: 'Rule Settings', icon: Sliders, adminOnly: true },
 ];
 
 export default function Sidebar({ mobileOpen, onClose }) {

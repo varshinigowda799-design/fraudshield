@@ -7,7 +7,8 @@ const axiosClient = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 15000,
+  // 35s timeout accommodates cloud free-tier cold starts (e.g. Render)
+  timeout: 35000,
 });
 
 axiosClient.interceptors.request.use(

@@ -10,6 +10,7 @@ import AlertsPage from './pages/AlertsPage';
 import InvestigationPage from './pages/InvestigationPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import TeamPage from './pages/TeamPage';
+import SettingsPage from './pages/SettingsPage';
 
 export default function App() {
   return (
@@ -33,6 +34,7 @@ export default function App() {
           <Route element={<ProtectedRoute allowedRoles={['admin']} />}>
             <Route element={<AppLayout />}>
               <Route path="/team" element={<TeamPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
             </Route>
           </Route>
 

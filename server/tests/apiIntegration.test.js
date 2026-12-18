@@ -14,6 +14,7 @@ const Alert = require('../src/models/Alert');
 const InvestigationLog = require('../src/models/InvestigationLog');
 const { ensureAlertForHighRiskTransaction } = require('../src/services/fraudDetectionService');
 const { seedDemoData } = require('../src/seed/seedData');
+const { createProductionAdmin } = require('../src/seed/createAdmin');
 
 let mongoServer;
 let adminToken;
@@ -431,6 +432,21 @@ test('Feature 1 (API): Geo-velocity detects impossible travel across coordinates
   assert.ok(invRes.body.data.networkContext);
 });
 
+test('Deployment readiness: / and /api/health report healthy database and normalized CORS blocks unknown origins with 403', async () => {
+  const rootRes = await request(app).get('/');
+  assert.equal(rootRes.status, 200);
+  assert.equal(rootRes.body.success, true);
+
+  const healthRes = await request(app).get('/api/health');
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.body.database, 'connected');
+
+  const blockedCorsRes = await request(app)
+    .get('/api/health')
+    .set('Origin', 'https://untrusted-origin.example');
+  assert.equal(blockedCorsRes.status, 403);
+});
+
 test('Feature 2 (API): Shared device and shared public IP detection works without false fraud on public IPs', async () => {
   // Account 1 uses DEV-CLUSTER-7 and public IP 198.51.100.222
   const acc1 = await request(app)
@@ -493,4 +509,204 @@ test('Feature 2 (API): Shared device and shared public IP detection works withou
   assert.ok(invRes.body.data.networkContext.sharedDeviceAccounts.includes('CUST-SHARE-1'));
   assert.ok(invRes.body.data.networkContext.sharedIpAccounts.includes('CUST-SHARE-1'));
   assert.ok(invRes.body.data.networkContext.sharedIpAccounts.includes('CUST-SHARE-2'));
+});
+
+test('createProductionAdmin creates real admin and rejects default demo credentials', async () => {
+  await assert.rejects(
+    () =>
+      createProductionAdmin({
+        name: 'Bad Demo',
+        email: 'admin@fraudshield.io',
+        password: 'Admin@1234',
+      }),
+    /demo credentials/i
+  );
+
+  const created = await createProductionAdmin({
+    name: 'Cloud Deploy Admin',
+    email: 'deploy.admin@company.example',
+    password: 'CloudDeploy#Admin2026',
+  });
+
+  assert.equal(created.role, 'admin');
+  assert.equal(created.isDemo, false);
+});
+
+test('Geo-velocity looks beyond 200 non-geolocated records to find prior geolocated transaction in window', async () => {
+  const baseMs = new Date('2026-12-17T08:00:00.000Z').getTime();
+
+  // 1) Initial geolocated transaction in New York 1 hour earlier
+  await Transaction.create({
+    transactionId: 'TXN-GEO-DEEP-0',
+    customerId: 'CUST-GEO-DEEP',
+    amount: 100,
+    transactionType: 'Purchase',
+    location: 'New York, US',
+    latitude: 40.7128,
+    longitude: -74.006,
+    deviceId: 'DEV-DEEP-1',
+    timestamp: new Date(baseMs),
+    riskScore: 0,
+    riskLevel: 'Low',
+    status: 'Approved',
+  });
+
+  // 2) Insert 210 non-geolocated transactions within the next 30 minutes
+  const nonGeoBulk = [];
+  for (let i = 1; i <= 210; i += 1) {
+    nonGeoBulk.push({
+      transactionId: `TXN-GEO-DEEP-${i}`,
+      customerId: 'CUST-GEO-DEEP',
+      amount: 100,
+      transactionType: 'Purchase',
+      location: 'New York, US',
+      latitude: null,
+      longitude: null,
+      deviceId: 'DEV-DEEP-1',
+      timestamp: new Date(baseMs + i * 8000),
+      riskScore: 0,
+      riskLevel: 'Low',
+      status: 'Approved',
+    });
+  }
+  await Transaction.insertMany(nonGeoBulk);
+
+  // 3) Submit Tokyo transaction 45 minutes after NY -> must STILL find TXN-GEO-DEEP-0 beyond the 200-record mark
+  const tokyoRes = await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-GEO-DEEP',
+      amount: 120,
+      transactionType: 'Purchase',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      deviceId: 'DEV-DEEP-1',
+      timestamp: new Date(baseMs + 45 * 60 * 1000).toISOString(),
+    });
+
+  assert.equal(tokyoRes.status, 201);
+  const geoRule = tokyoRes.body.data.transaction.triggeredRules.find(
+    (r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL'
+  );
+  assert.ok(geoRule, 'Should detect impossible travel even after 210 intermediate non-geo transactions');
+  assert.equal(geoRule.details.previousTransactionId, 'TXN-GEO-DEEP-0');
+});
+
+test('Admin Fraud Rule Settings: RBAC, validation, persistence, disabled rules, Timeline, Network Graph & Rule Analytics', async () => {
+  // 1. Analyst cannot modify settings (403)
+  const analystUpdate = await request(app)
+    .put('/api/settings')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({ impossibleTravel: { maxSpeedKmh: 500 } });
+  assert.equal(analystUpdate.status, 403);
+
+  // 2. Invalid configuration rejected with 400
+  const invalidUpdate = await request(app)
+    .put('/api/settings')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({
+      impossibleTravel: { maxSpeedKmh: 10 }, // min is 50
+      sharedIp: { points: 80 }, // max is 29
+    });
+  assert.equal(invalidUpdate.status, 400);
+
+  // 3. Admin updates settings and disables IMPOSSIBLE_TRAVEL & sets sharedDevice minDistinctAccounts = 3
+  const validUpdate = await request(app)
+    .put('/api/settings')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({
+      impossibleTravel: { enabled: false, maxSpeedKmh: 750, points: 40 },
+      sharedDevice: { enabled: true, points: 30, minDistinctAccounts: 3 },
+    });
+  assert.equal(validUpdate.status, 200);
+  assert.equal(validUpdate.body.data.impossibleTravel.enabled, false);
+  assert.equal(validUpdate.body.data.sharedDevice.minDistinctAccounts, 3);
+
+  // Verify persistence via GET /api/settings (simulates server reload reading from MongoDB)
+  const getSettingsRes = await request(app)
+    .get('/api/settings')
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(getSettingsRes.status, 200);
+  assert.equal(getSettingsRes.body.data.impossibleTravel.enabled, false);
+  assert.equal(getSettingsRes.body.runtimeConfig.rules.IMPOSSIBLE_TRAVEL.enabled, false);
+  assert.equal(getSettingsRes.body.runtimeConfig.rules.SHARED_DEVICE.minDistinctAccounts, 3);
+
+  // 4. With IMPOSSIBLE_TRAVEL disabled, NY -> Tokyo in 15 min must NOT trigger IMPOSSIBLE_TRAVEL
+  await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-SET-TEST',
+      amount: 100,
+      transactionType: 'Purchase',
+      location: 'New York, US',
+      latitude: 40.7128,
+      longitude: -74.006,
+      deviceId: 'DEV-SET-1',
+      timestamp: '2026-12-17T16:00:00.000Z',
+    });
+
+  const disabledTravelRes = await request(app)
+    .post('/api/transactions')
+    .set('Authorization', `Bearer ${analystToken}`)
+    .send({
+      customerId: 'CUST-SET-TEST',
+      amount: 120,
+      transactionType: 'Purchase',
+      location: 'Tokyo, JP',
+      latitude: 35.6762,
+      longitude: 139.6503,
+      deviceId: 'DEV-SET-1',
+      timestamp: '2026-12-17T16:15:00.000Z',
+    });
+
+  assert.equal(disabledTravelRes.status, 201);
+  assert.ok(
+    !disabledTravelRes.body.data.transaction.triggeredRules.some(
+      (r) => r.ruleCode === 'IMPOSSIBLE_TRAVEL'
+    )
+  );
+
+  // Reset settings back to defaults via POST /api/settings/reset
+  const resetRes = await request(app)
+    .post('/api/settings/reset')
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(resetRes.status, 200);
+  assert.equal(resetRes.body.data.impossibleTravel.enabled, true);
+
+  // 5. Verify GET /api/transactions/:id & GET /api/investigations/:id include sharingTimeline & networkGraph
+  const sharedTx = await Transaction.findOne({ customerId: 'CUST-SHARE-3' });
+  const txDetailRes = await request(app)
+    .get(`/api/transactions/${sharedTx._id}`)
+    .set('Authorization', `Bearer ${analystToken}`);
+  assert.equal(txDetailRes.status, 200);
+  assert.ok(txDetailRes.body.data.sharingTimeline);
+  assert.ok(txDetailRes.body.data.sharingTimeline.distinctAccountCount >= 2);
+  assert.ok(txDetailRes.body.data.networkGraph.nodes.length >= 4);
+  assert.ok(txDetailRes.body.data.networkGraph.edges.length >= 3);
+
+  const invDetailRes = await request(app)
+    .get(`/api/investigations/${sharedTx._id}`)
+    .set('Authorization', `Bearer ${analystToken}`);
+  assert.equal(invDetailRes.status, 200);
+  assert.ok(invDetailRes.body.data.sharingTimeline);
+  assert.ok(invDetailRes.body.data.networkGraph);
+
+  // 6. Verify Analytics overview includes ruleTriggers, ruleSummary, rulePerformanceOverTime & outcomeSummary
+  const analyticsRes = await request(app)
+    .get('/api/analytics/overview?range=all')
+    .set('Authorization', `Bearer ${analystToken}`);
+  assert.equal(analyticsRes.status, 200);
+  const { ruleTriggers, ruleSummary, rulePerformanceOverTime, outcomeSummary } =
+    analyticsRes.body.data;
+  assert.ok(Array.isArray(ruleTriggers) && ruleTriggers.length === 8);
+  assert.ok(ruleSummary.impossibleTravelCount >= 2);
+  assert.ok(ruleSummary.sharedDeviceCount >= 1);
+  assert.ok(ruleSummary.sharedIpCount >= 2);
+  assert.ok(Array.isArray(rulePerformanceOverTime) && rulePerformanceOverTime.length >= 1);
+  assert.ok(typeof outcomeSummary.totalAlerts === 'number');
+  assert.ok(typeof outcomeSummary.confirmedFraudTransactions === 'number');
+  assert.ok(typeof outcomeSummary.falsePositiveOutcomes === 'number');
 });

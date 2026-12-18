@@ -61,18 +61,22 @@ fraudshield/
 ├── client/                      # React + Vite + Tailwind CSS frontend
 │   ├── src/
 │   │   ├── api/                 # Axios instance with JWT interceptors
-│   │   ├── components/          # Reusable UI, layout, modals, notification bell
+│   │   ├── components/
+│   │   │   ├── common/          # ProtectedRoute, RiskBadge, StatusBadge, StatCard, Modal
+│   │   │   ├── investigations/  # DeviceSharingTimeline, FraudNetworkGraph
+│   │   │   ├── layout/          # AppLayout, Sidebar, Navbar, NotificationBell
+│   │   │   └── transactions/    # TransactionFormModal, TransactionDetailModal
 │   │   ├── context/             # AuthContext (session, login, register, RBAC helpers)
-│   │   ├── pages/               # Dashboard, Transactions, Alerts, Investigation, Analytics, Team
+│   │   ├── pages/               # Dashboard, Transactions, Alerts, Investigation, Analytics, Team, Settings
 │   │   └── utils/               # Currency and date formatters
 └── server/                      # Express + Mongoose MVC backend
     ├── src/
-    │   ├── config/              # MongoDB connection & configurable fraud thresholds
-    │   ├── controllers/         # Auth, Transactions, Alerts, Investigations, Analytics
+    │   ├── config/              # MongoDB connection, demo guards & runtime fraud config
+    │   ├── controllers/         # Auth, Transactions, Alerts, Investigations, Analytics, Settings
     │   ├── middleware/          # JWT protect, RBAC authorize, validation, error handler
-    │   ├── models/              # User, Transaction, Alert, InvestigationLog schemas
+    │   ├── models/              # User, Transaction, Alert, InvestigationLog, FraudRuleSettings
     │   ├── routes/              # REST API route definitions
-    │   ├── seed/                # Fictional dataset generator (seedData.js)
+    │   ├── seed/                # Non-destructive demo seed (seedData.js) & admin creator (createAdmin.js)
     │   ├── services/            # Reusable explainable fraudDetectionService
     │   └── utils/               # Token generation & input sanitization helpers
     └── tests/                   # Node test runner unit & Supertest API integration tests
@@ -87,30 +91,45 @@ fraudshield/
    - Indexes: unique index on `email`, compound index `{ role: 1, isActive: 1 }`.
 2. **`Transaction`** (`transactions`)
    - Fields: `transactionId` (unique), `customerId`, `amount`, `transactionType`, `location`, `latitude` (optional `-90..90`), `longitude` (optional `-180..180`), `deviceId`, `ipAddress`, `timestamp`, `riskScore` (0–100), `riskLevel` (`Low` | `Medium` | `High`), `status` (`Approved` | `Under Review` | `Flagged` | `Confirmed Fraud` | `Cleared` | `Blocked`), `triggeredRules[]` (`ruleCode`, `ruleName`, `points`, `description`, `details`), `notes`, `createdBy` (`ObjectId -> User`).
-   - Indexes: `{ customerId: 1, timestamp: -1 }`, `{ riskLevel: 1, status: 1 }`, `{ timestamp: -1 }`, `{ deviceId: 1, timestamp: -1 }`, `{ ipAddress: 1, timestamp: -1 }`.
+   - Indexes: `{ customerId: 1, timestamp: -1 }`, `{ customerId: 1, timestamp: -1, latitude: 1, longitude: 1 }`, `{ riskLevel: 1, status: 1 }`, `{ timestamp: -1 }`, `{ deviceId: 1, timestamp: -1 }`, `{ ipAddress: 1, timestamp: -1 }`, `{ 'triggeredRules.ruleCode': 1, timestamp: -1 }`.
 3. **`Alert`** (`alerts`)
    - Fields: `alertId` (unique), `transaction` (`ObjectId -> Transaction`, **unique index prevents duplicates**), `customerId`, `severity`, `riskScore`, `reasons[]`, `status` (`Open` | `Investigating` | `Confirmed Fraud` | `False Positive` | `Resolved`), `assignedTo` (`ObjectId -> User`), `isRead`, `readAt`, `resolvedAt`.
    - Indexes: `{ status: 1, severity: 1, createdAt: -1 }`.
 4. **`InvestigationLog`** (`investigationlogs`)
    - Fields: `transaction` (`ObjectId -> Transaction`), `alert` (`ObjectId -> Alert`), `investigator` (`ObjectId -> User`), `actionType`, `decision`, `notes`, `previousStatus`, `newStatus`.
    - Indexes: `{ transaction: 1, createdAt: -1 }`.
+5. **`FraudRuleSettings`** (`fraudrulesettings`)
+   - Singleton configuration document (`key: 'default'`, unique index) storing persistent Admin thresholds, lookback windows, minimum distinct account counts, and per-rule `enabled` toggles across all 8 fraud rules.
 
 ---
 
 ## Explainable Fraud Scoring System
 
-Every new transaction is evaluated against the customer's historical transactions in MongoDB using configurable thresholds (`server/src/config/fraudConfig.js`):
+Every new or re-evaluated transaction is scored synchronously against persisted `FraudRuleSettings` (falling back safely to defaults in `server/src/config/fraudConfig.js`). This is an **explainable, rule-based fraud detection system** — it does **not** use a trained machine learning model.
 
-| Rule | Condition | Points |
+| Rule | Default Condition | Default Points |
 | :--- | :--- | :---: |
-| **Impossible Travel (Geo-Velocity)** | Both current and recent prior tx have coordinates, `distance >= 100 km`, and implied travel speed `> 900 km/h` (Haversine). Safely skipped if coordinates are missing. | **+35** |
+| **Impossible Travel (Geo-Velocity)** | Both current and most recent valid prior tx within `72h` have coordinates, `distance >= 100 km`, and implied speed `> 900 km/h` (Haversine). Safely skipped when coordinates are missing/invalid. | **+35** |
 | **Unusually High Amount** | With history: `amount >= max(customerAvg * 3, 2500)`. Without history: only if `amount >= 10000`. | **+30** |
 | **Multiple Rapid Transactions** | `>= 3` prior customer transactions within `10` minutes of the transaction timestamp. | **+25** |
-| **Shared Device Across Accounts** | Same `deviceId` used by `>= 1` other customer account within `168` hours (7 days). | **+25** |
+| **Shared Device Across Accounts** | Same `deviceId` observed across `>= 2` distinct customer accounts within `168` hours (7 days). | **+25** |
 | **New Location Detected** | Customer has prior history and normalized `location` has never been seen before. | **+20** |
 | **New Device Detected** | Customer has prior history and `deviceId` has never been seen before. | **+15** |
-| **Shared IP Indicator** | Same `ipAddress` used by other accounts within `168` hours (`+10` baseline; `+20` if `>= 2` other accounts within `60` min). Never treated as fraud alone (protects public/NAT IPs). | **+10 / +20** |
+| **Shared IP Indicator** | Same `ipAddress` observed across `>= 2` distinct accounts within `168h` (`+10`); or `>= 3` distinct accounts within `60` min (`+20`). Capped below `30` so shared public/NAT IPs never prove fraud alone. | **+10 / +20** |
 | **Unusual Transaction Time** | Transaction occurs between `00:00` and `04:59` UTC. | **+10** |
+
+### Geo-Velocity & Haversine Formula Overview
+1. Validates that both the incoming transaction and historical candidates carry finite coordinates within `-90..90` latitude and `-180..180` longitude and valid timestamps.
+2. Uses a dedicated indexed MongoDB query (`{ customerId: 1, timestamp: -1, latitude: 1, longitude: 1 }`) within the configured lookback window so intervening non-geolocated transactions beyond 200 records never hide a recent geolocated transaction.
+3. Computes great-circle distance using the Haversine formula with intermediate value clamped to `[0, 1]` to prevent floating-point `NaN` errors:
+   - `a = sin²(Δφ/2) + cos(φ1)·cos(φ2)·sin²(Δλ/2)`
+   - `c = 2 · atan2(√clamp(a, 0, 1), √(1 - clamp(a, 0, 1)))`
+   - `distanceKm = 6371 · c`
+4. Stores `previousTransactionId`, `distanceKm`, `elapsedMinutes`, `speedKmh`, `fromLocation`, `toLocation`, and explanation inside `triggeredRules[].details`.
+
+### Shared Device & Shared IP Intelligence
+- **Shared Device**: Tracks distinct customer accounts sharing a `deviceId` within `lookbackHours`, recording matching transaction timestamps, first/last observed times, and related account IDs for the **Device & IP Sharing Timeline** and **Fraud Network Graph**.
+- **Shared IP**: Distinguishes network IP sharing from device sharing. Public Wi-Fi, office proxies, and mobile carrier NAT IPs legitimately serve many users, so shared IP points are capped below the Medium Risk threshold (`<= 29`) and treated strictly as contextual evidence requiring corroboration.
 
 - **Maximum Score**: Capped at `100`.
 - **Risk Classification**:
@@ -152,8 +171,54 @@ Every new transaction is evaluated against the customer's historical transaction
 - `POST /api/investigations/:transactionId/logs` — Add investigation note and/or decision
 
 ### Analytics (`/api/analytics`) *(Protected: Admin, Analyst)*
-- `GET /api/analytics/dashboard` — Live KPIs, daily activity, risk distribution, recent flags & alerts
-- `GET /api/analytics/overview?range=30d` — Multi-chart analytics dataset (`7d`, `30d`, `90d`, `all`)
+- `GET /api/analytics/dashboard` — Live KPIs, latest 30-day activity, risk distribution, recent flags & alerts
+- `GET /api/analytics/overview?range=30d` — Multi-chart analytics dataset (`7d`, `30d`, `90d`, `all`) including `ruleTriggers`, `ruleSummary`, `rulePerformanceOverTime`, and `outcomeSummary`
+
+### Admin Fraud Rule Settings (`/api/settings`)
+- `GET /api/settings` — Fetch persisted `FraudRuleSettings` and computed `runtimeConfig` *(Admin, Analyst)*
+- `PUT /api/settings` — Update rule thresholds, windows, points, and `enabled` toggles *(Admin only)*
+- `POST /api/settings/reset` — Reset all fraud rule settings to sensible defaults *(Admin only)*
+
+#### Example Request & Response (`PUT /api/settings`)
+```json
+// Request (Admin Bearer Token)
+{
+  "impossibleTravel": { "enabled": true, "maxSpeedKmh": 850, "lookbackHours": 48, "points": 35 },
+  "sharedDevice": { "enabled": true, "lookbackHours": 168, "minDistinctAccounts": 2, "points": 25 },
+  "sharedIp": { "enabled": true, "lookbackHours": 168, "points": 10, "rapidBurstPoints": 20 }
+}
+
+// Response (200 OK)
+{
+  "success": true,
+  "message": "Fraud rule settings updated successfully.",
+  "data": { "key": "default", "impossibleTravel": { "enabled": true, "maxSpeedKmh": 850, "minDistanceKm": 100, "lookbackHours": 48, "points": 35 } }
+}
+```
+
+#### Example Request & Response (`POST /api/transactions` with Geo-Velocity)
+```json
+// Request
+{
+  "customerId": "CUST-1001",
+  "amount": 3200,
+  "transactionType": "Transfer",
+  "location": "Tokyo, JP",
+  "latitude": 35.6762,
+  "longitude": 139.6503,
+  "deviceId": "DEV-IPHONE-101",
+  "ipAddress": "203.0.113.55"
+}
+
+// Response (201 Created)
+{
+  "success": true,
+  "data": {
+    "transaction": { "riskScore": 85, "riskLevel": "High", "status": "Flagged" },
+    "alertCreated": true
+  }
+}
+```
 
 ---
 
@@ -202,6 +267,22 @@ npm run dev
 cd client
 npm run dev
 ```
+
+---
+
+## Cloud Deployment (Render + Vercel)
+
+1. **Database (MongoDB Atlas)**: Ensure your Atlas cluster allows connections from your host (`0.0.0.0/0` or Render outbound IPs) and copy your `MONGO_URI`.
+2. **Backend (`server/` on Render)**:
+   - Create a **Web Service** from your GitHub repo with **Root Directory** = `server`, **Build Command** = `npm install`, **Start Command** = `npm start`.
+   - Set Environment Variables: `NODE_ENV=production`, `MONGO_URI`, `JWT_SECRET` (32+ random characters), `CLIENT_URL` (your Vercel URL, e.g. `https://fraudshield.vercel.app`), `USE_IN_MEMORY_DB=false`.
+   - Create your first production admin safely from Render's Shell (demo credentials are blocked in `production`):
+     ```bash
+     ADMIN_NAME="Your Name" ADMIN_EMAIL="you@company.com" ADMIN_PASSWORD="StrongPassword#2026" npm run create-admin
+     ```
+3. **Frontend (`client/` on Vercel)**:
+   - Import your GitHub repo with **Root Directory** = `client`, **Framework Preset** = `Vite`, **Build Command** = `npm run build`, **Output Directory** = `dist` (`client/vercel.json` handles React Router SPA rewrites).
+   - Set Environment Variable `VITE_API_URL=https://<your-render-service>.onrender.com/api` and redeploy.
 
 ---
 

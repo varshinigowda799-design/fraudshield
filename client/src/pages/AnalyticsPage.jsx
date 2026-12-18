@@ -14,8 +14,9 @@ import {
   Tooltip,
   Legend,
 } from 'recharts';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Globe, Smartphone, ShieldAlert, CheckCircle2, AlertTriangle } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
+import StatCard from '../components/common/StatCard';
 import { formatCurrency, formatShortDate } from '../utils/formatters';
 
 const RISK_COLORS = {
@@ -58,6 +59,13 @@ export default function AnalyticsPage() {
   const safeVsSuspicious = data?.safeVsSuspicious || [];
   const amountAnalysisByType = data?.amountAnalysisByType || [];
   const alertResolutionStats = data?.alertResolutionStats || [];
+  const ruleTriggers = data?.ruleTriggers || [];
+  const ruleSummary = data?.ruleSummary || {};
+  const outcomeSummary = data?.outcomeSummary || {};
+  const rulePerformanceOverTime = (data?.rulePerformanceOverTime || []).map((item) => ({
+    ...item,
+    label: formatShortDate(item.date),
+  }));
 
   return (
     <div className="space-y-6">
@@ -103,7 +111,47 @@ export default function AnalyticsPage() {
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <>
+          {/* Rule Performance & Outcome Distinction KPIs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+            <StatCard
+              title="Impossible Travel"
+              value={ruleSummary.impossibleTravelCount ?? 0}
+              subtitle="Geo-velocity rule triggers"
+              icon={Globe}
+              accent="red"
+            />
+            <StatCard
+              title="Shared Device"
+              value={ruleSummary.sharedDeviceCount ?? 0}
+              subtitle="Multi-account device triggers"
+              icon={Smartphone}
+              accent="orange"
+            />
+            <StatCard
+              title="Shared IP Signal"
+              value={ruleSummary.sharedIpCount ?? 0}
+              subtitle="Contextual shared IP hits"
+              icon={AlertTriangle}
+              accent="blue"
+            />
+            <StatCard
+              title="Total Alerts vs Fraud"
+              value={`${outcomeSummary.totalAlerts ?? 0} / ${outcomeSummary.confirmedFraudTransactions ?? 0}`}
+              subtitle="Generated alerts vs confirmed fraud"
+              icon={ShieldAlert}
+              accent="violet"
+            />
+            <StatCard
+              title="False Positives"
+              value={outcomeSummary.falsePositiveOutcomes ?? 0}
+              subtitle="Alerts cleared after investigation"
+              icon={CheckCircle2}
+              accent="green"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* 1. Daily Transaction Trends */}
           <div className="glass-card p-5">
             <h4 className="text-sm font-semibold text-white">Daily Transaction Trends</h4>
@@ -316,7 +364,98 @@ export default function AnalyticsPage() {
               </ResponsiveContainer>
             </div>
           </div>
+
+          {/* 7. Fraud Rule Trigger Performance */}
+          <div className="glass-card p-5">
+            <h4 className="text-sm font-semibold text-white">Fraud Rule Trigger Performance</h4>
+            <p className="text-xs text-slate-400 mb-4">
+              Total triggers, confirmed fraud outcomes, and cleared false positives per rule
+            </p>
+            <div className="h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={ruleTriggers} layout="vertical" margin={{ left: 25 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis type="number" stroke="#94a3b8" fontSize={11} allowDecimals={false} />
+                  <YAxis type="category" dataKey="ruleCode" stroke="#94a3b8" fontSize={10} width={125} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0b1329',
+                      borderColor: '#334155',
+                      borderRadius: '12px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Bar dataKey="count" name="Total Triggers" fill="#3b82f6" radius={[0, 4, 4, 0]} />
+                  <Bar
+                    dataKey="confirmedFraudOutcomes"
+                    name="Confirmed Fraud"
+                    fill="#ef4444"
+                    radius={[0, 4, 4, 0]}
+                  />
+                  <Bar
+                    dataKey="falsePositiveOutcomes"
+                    name="Cleared / False Positive"
+                    fill="#10b981"
+                    radius={[0, 4, 4, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* 8. Advanced Rule Performance Over Time */}
+          <div className="glass-card p-5">
+            <h4 className="text-sm font-semibold text-white">Rule Performance Over Time</h4>
+            <p className="text-xs text-slate-400 mb-4">
+              Daily triggers for Impossible Travel, Shared Device, Shared IP, and baseline rules
+            </p>
+            <div className="h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={rulePerformanceOverTime}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} />
+                  <YAxis stroke="#94a3b8" fontSize={11} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0b1329',
+                      borderColor: '#334155',
+                      borderRadius: '12px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Bar
+                    dataKey="impossibleTravel"
+                    name="Impossible Travel"
+                    stackId="rules"
+                    fill="#ef4444"
+                  />
+                  <Bar
+                    dataKey="sharedDevice"
+                    name="Shared Device"
+                    stackId="rules"
+                    fill="#f97316"
+                  />
+                  <Bar
+                    dataKey="sharedIp"
+                    name="Shared IP"
+                    stackId="rules"
+                    fill="#3b82f6"
+                  />
+                  <Bar
+                    dataKey="otherRules"
+                    name="Core Rules"
+                    stackId="rules"
+                    fill="#8b5cf6"
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
         </div>
+        </>
       )}
     </div>
   );

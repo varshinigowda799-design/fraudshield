@@ -2,8 +2,11 @@ const mongoose = require('mongoose');
 const Transaction = require('../models/Transaction');
 const Alert = require('../models/Alert');
 const InvestigationLog = require('../models/InvestigationLog');
-const fraudConfig = require('../config/fraudConfig');
-const { fetchSharedEntityTransactions } = require('../services/fraudDetectionService');
+const {
+  getRuntimeFraudConfig,
+  buildSharingTimeline,
+  buildFraudNetworkGraph,
+} = require('../services/fraudDetectionService');
 const { sanitizeText } = require('../utils/sanitize');
 
 const resolveTransaction = async (identifier) => {
@@ -76,7 +79,9 @@ const getInvestigationDetails = async (req, res, next) => {
       });
     }
 
-    const [alert, logs, customerTransactions, sharedEntities] = await Promise.all([
+    const runtimeConfig = await getRuntimeFraudConfig();
+
+    const [alert, logs, customerTransactions, sharingTimeline] = await Promise.all([
       Alert.findOne({ transaction: transaction._id })
         .populate('assignedTo', 'name email role')
         .lean(),
@@ -88,23 +93,12 @@ const getInvestigationDetails = async (req, res, next) => {
         .sort({ timestamp: -1 })
         .limit(30)
         .lean(),
-      fetchSharedEntityTransactions(transaction, transaction._id),
+      buildSharingTimeline(transaction, runtimeConfig),
     ]);
 
-    const sharedDeviceAccounts = [
-      ...new Set(
-        (sharedEntities.sharedDeviceTransactions || []).map((t) =>
-          String(t.customerId).trim().toUpperCase()
-        )
-      ),
-    ];
-    const sharedIpAccounts = [
-      ...new Set(
-        (sharedEntities.sharedIpTransactions || []).map((t) =>
-          String(t.customerId).trim().toUpperCase()
-        )
-      ),
-    ];
+    const sharedDeviceAccounts = sharingTimeline.relatedCustomerAccounts || [];
+    const sharedIpAccounts = sharingTimeline.sharedIp?.relatedCustomerAccounts || [];
+    const networkGraph = buildFraudNetworkGraph(transaction, customerTransactions, sharingTimeline);
 
     const priorTransactions = customerTransactions.filter(
       (tx) => String(tx._id) !== String(transaction._id)
@@ -134,9 +128,11 @@ const getInvestigationDetails = async (req, res, next) => {
         networkContext: {
           sharedDeviceAccounts,
           sharedIpAccounts,
-          deviceWindowHours: fraudConfig.rules.SHARED_DEVICE.windowHours,
-          ipWindowHours: fraudConfig.rules.SHARED_IP.windowHours,
+          deviceWindowHours: runtimeConfig.rules.SHARED_DEVICE.windowHours,
+          ipWindowHours: runtimeConfig.rules.SHARED_IP.windowHours,
         },
+        sharingTimeline,
+        networkGraph,
       },
     });
   } catch (error) {

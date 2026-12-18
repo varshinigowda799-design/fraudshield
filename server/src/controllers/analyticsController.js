@@ -151,6 +151,7 @@ const getAnalyticsOverview = async (req, res, next) => {
   try {
     const { range = '30d' } = req.query;
     const matchStage = {};
+    const alertMatchStage = {};
 
     if (range !== 'all') {
       const daysMap = { '7d': 7, '30d': 30, '90d': 90 };
@@ -158,15 +159,20 @@ const getAnalyticsOverview = async (req, res, next) => {
       const since = new Date();
       since.setDate(since.getDate() - days);
       matchStage.timestamp = { $gte: since };
+      alertMatchStage.createdAt = { $gte: since };
     }
 
     const txMatch = Object.keys(matchStage).length > 0 ? [{ $match: matchStage }] : [];
+    const alertMatch = Object.keys(alertMatchStage).length > 0 ? [{ $match: alertMatchStage }] : [];
 
     const [
       dailyTrendsAgg,
       riskDistAgg,
       typeAnalysisAgg,
       alertStatsAgg,
+      ruleTriggersAgg,
+      ruleTimeAgg,
+      confirmedTxCount,
     ] = await Promise.all([
       Transaction.aggregate([
         ...txMatch,
@@ -219,6 +225,7 @@ const getAnalyticsOverview = async (req, res, next) => {
         { $sort: { totalAmount: -1 } },
       ]),
       Alert.aggregate([
+        ...alertMatch,
         {
           $group: {
             _id: '$status',
@@ -226,6 +233,61 @@ const getAnalyticsOverview = async (req, res, next) => {
           },
         },
       ]),
+      Transaction.aggregate([
+        ...txMatch,
+        { $unwind: '$triggeredRules' },
+        {
+          $group: {
+            _id: '$triggeredRules.ruleCode',
+            ruleName: { $first: '$triggeredRules.ruleName' },
+            count: { $sum: 1 },
+            confirmedFraudOutcomes: {
+              $sum: { $cond: [{ $eq: ['$status', 'Confirmed Fraud'] }, 1, 0] },
+            },
+            falsePositiveOutcomes: {
+              $sum: { $cond: [{ $eq: ['$status', 'Cleared'] }, 1, 0] },
+            },
+          },
+        },
+        { $sort: { count: -1 } },
+      ]),
+      Transaction.aggregate([
+        ...txMatch,
+        { $unwind: '$triggeredRules' },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp' } },
+            impossibleTravel: {
+              $sum: { $cond: [{ $eq: ['$triggeredRules.ruleCode', 'IMPOSSIBLE_TRAVEL'] }, 1, 0] },
+            },
+            sharedDevice: {
+              $sum: { $cond: [{ $eq: ['$triggeredRules.ruleCode', 'SHARED_DEVICE'] }, 1, 0] },
+            },
+            sharedIp: {
+              $sum: { $cond: [{ $eq: ['$triggeredRules.ruleCode', 'SHARED_IP'] }, 1, 0] },
+            },
+            otherRules: {
+              $sum: {
+                $cond: [
+                  {
+                    $in: [
+                      '$triggeredRules.ruleCode',
+                      ['IMPOSSIBLE_TRAVEL', 'SHARED_DEVICE', 'SHARED_IP'],
+                    ],
+                  },
+                  0,
+                  1,
+                ],
+              },
+            },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      Transaction.countDocuments({
+        ...matchStage,
+        status: 'Confirmed Fraud',
+      }),
     ]);
 
     const dailyTrends = dailyTrendsAgg.map((d) => ({
@@ -275,6 +337,56 @@ const getAnalyticsOverview = async (req, res, next) => {
       count: alertMap.get(status) || 0,
     }));
 
+    const knownRules = [
+      { ruleCode: 'IMPOSSIBLE_TRAVEL', ruleName: 'Impossible Travel / Geo-Velocity Anomaly' },
+      { ruleCode: 'HIGH_AMOUNT', ruleName: 'Unusually High Transaction Amount' },
+      { ruleCode: 'RAPID_TRANSACTIONS', ruleName: 'Multiple Rapid Transactions' },
+      { ruleCode: 'SHARED_DEVICE', ruleName: 'Shared Device Across Multiple Accounts' },
+      { ruleCode: 'NEW_LOCATION', ruleName: 'New Location Detected' },
+      { ruleCode: 'NEW_DEVICE', ruleName: 'New Device Detected' },
+      { ruleCode: 'SHARED_IP', ruleName: 'Shared IP Address Indicator' },
+      { ruleCode: 'UNUSUAL_TIME', ruleName: 'Unusual Transaction Time' },
+    ];
+
+    const ruleTriggerMap = new Map(ruleTriggersAgg.map((r) => [r._id, r]));
+    const ruleTriggers = knownRules.map((meta) => {
+      const hit = ruleTriggerMap.get(meta.ruleCode);
+      return {
+        ruleCode: meta.ruleCode,
+        ruleName: hit?.ruleName || meta.ruleName,
+        count: hit ? hit.count : 0,
+        confirmedFraudOutcomes: hit ? hit.confirmedFraudOutcomes : 0,
+        falsePositiveOutcomes: hit ? hit.falsePositiveOutcomes : 0,
+      };
+    });
+
+    const getRuleCount = (code) => ruleTriggerMap.get(code)?.count || 0;
+    const ruleSummary = {
+      impossibleTravelCount: getRuleCount('IMPOSSIBLE_TRAVEL'),
+      sharedDeviceCount: getRuleCount('SHARED_DEVICE'),
+      sharedIpCount: getRuleCount('SHARED_IP'),
+      totalRuleTriggers: ruleTriggers.reduce((sum, r) => sum + r.count, 0),
+    };
+
+    const rulePerformanceOverTime = ruleTimeAgg.map((d) => ({
+      date: d._id,
+      impossibleTravel: d.impossibleTravel,
+      sharedDevice: d.sharedDevice,
+      sharedIp: d.sharedIp,
+      otherRules: d.otherRules,
+    }));
+
+    const totalAlerts = alertResolutionStats.reduce((sum, item) => sum + item.count, 0);
+    const outcomeSummary = {
+      totalAlerts,
+      openOrInvestigatingAlerts:
+        (alertMap.get('Open') || 0) + (alertMap.get('Investigating') || 0),
+      confirmedFraudAlerts: alertMap.get('Confirmed Fraud') || 0,
+      confirmedFraudTransactions: confirmedTxCount,
+      falsePositiveOutcomes: alertMap.get('False Positive') || 0,
+      resolvedAlerts: alertMap.get('Resolved') || 0,
+    };
+
     return res.status(200).json({
       success: true,
       data: {
@@ -284,6 +396,10 @@ const getAnalyticsOverview = async (req, res, next) => {
         safeVsSuspicious,
         amountAnalysisByType,
         alertResolutionStats,
+        ruleTriggers,
+        ruleSummary,
+        rulePerformanceOverTime,
+        outcomeSummary,
       },
     });
   } catch (error) {

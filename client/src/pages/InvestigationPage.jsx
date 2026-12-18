@@ -11,10 +11,14 @@ import {
   Info,
   Globe,
   Share2,
+  Network,
+  Clock,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import RiskBadge from '../components/common/RiskBadge';
 import StatusBadge from '../components/common/StatusBadge';
+import DeviceSharingTimeline from '../components/investigations/DeviceSharingTimeline';
+import FraudNetworkGraph from '../components/investigations/FraudNetworkGraph';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
 
 const DECISIONS = ['Pending', 'Confirmed Fraud', 'False Positive', 'Escalated', 'Cleared'];
@@ -300,6 +304,11 @@ export default function InvestigationPage() {
                       <p className="text-slate-300">{geoRule.description}</p>
                       {geoRule.details && (
                         <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-300 font-mono">
+                          {geoRule.details.previousTransactionId && (
+                            <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700">
+                              Prev Tx: {geoRule.details.previousTransactionId}
+                            </span>
+                          )}
                           <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700">
                             Distance: {geoRule.details.distanceKm} km
                           </span>
@@ -400,6 +409,27 @@ export default function InvestigationPage() {
                     <span>No suspicious rule triggers recorded for this transaction.</span>
                   </div>
                 )}
+              </div>
+
+              {/* Device-Sharing Timeline */}
+              <div className="glass-card p-5 space-y-4">
+                <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-violet-400" />
+                  Device & IP Sharing Timeline
+                </h4>
+                <DeviceSharingTimeline
+                  sharingTimeline={caseData?.sharingTimeline}
+                  triggeredRules={tx.triggeredRules}
+                />
+              </div>
+
+              {/* Interactive Fraud Network Visualization */}
+              <div className="glass-card p-5 space-y-4">
+                <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Network className="h-4 w-4 text-blue-400" />
+                  Fraud Relationship Network
+                </h4>
+                <FraudNetworkGraph networkGraph={caseData?.networkGraph} />
               </div>
 
               {/* Customer Baseline & History */}
