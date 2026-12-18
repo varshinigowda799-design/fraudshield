@@ -1,6 +1,7 @@
 const User = require('../models/User');
 const generateToken = require('../utils/generateToken');
 const { sanitizeText } = require('../utils/sanitize');
+const { isProductionEnv, isDefaultDemoCredential } = require('../config/demoConfig');
 
 /**
  * @desc    Register a new analyst user
@@ -60,11 +61,25 @@ const login = async (req, res, next) => {
     const email = String(req.body.email).trim().toLowerCase();
     const { password } = req.body;
 
+    if (isProductionEnv() && isDefaultDemoCredential(email, password)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Default demo credentials cannot be used in production.',
+      });
+    }
+
     const user = await User.findOne({ email }).select('+password');
     if (!user || !user.isActive) {
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password.',
+      });
+    }
+
+    if (isProductionEnv() && user.isDemo) {
+      return res.status(403).json({
+        success: false,
+        message: 'Demo accounts are disabled in production.',
       });
     }
 

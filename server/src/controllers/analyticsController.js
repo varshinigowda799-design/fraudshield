@@ -66,8 +66,9 @@ const getDashboardMetrics = async (req, res, next) => {
             totalAmount: { $sum: '$amount' },
           },
         },
-        { $sort: { _id: 1 } },
+        { $sort: { _id: -1 } },
         { $limit: 30 },
+        { $sort: { _id: 1 } },
       ]),
       Transaction.find({
         $or: [

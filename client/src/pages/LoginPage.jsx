@@ -27,7 +27,10 @@ export default function LoginPage() {
     }
   };
 
+  const isDemoModeEnabled = import.meta.env.DEV;
+
   const fillDemo = (role) => {
+    if (!isDemoModeEnabled) return;
     if (role === 'admin') {
       setEmail('admin@fraudshield.io');
       setPassword('Admin@1234');
@@ -110,27 +113,29 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-5 pt-5 border-t border-slate-800/80">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500 mb-2.5">
-            Quick Fill Seeded Demo Accounts
-          </p>
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => fillDemo('admin')}
-              className="btn-secondary text-xs py-2"
-            >
-              Admin Demo
-            </button>
-            <button
-              type="button"
-              onClick={() => fillDemo('analyst')}
-              className="btn-secondary text-xs py-2"
-            >
-              Analyst Demo
-            </button>
+        {isDemoModeEnabled && (
+          <div className="mt-5 pt-5 border-t border-slate-800/80">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500 mb-2.5">
+              Quick Fill Seeded Demo Accounts
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => fillDemo('admin')}
+                className="btn-secondary text-xs py-2"
+              >
+                Admin Demo
+              </button>
+              <button
+                type="button"
+                onClick={() => fillDemo('analyst')}
+                className="btn-secondary text-xs py-2"
+              >
+                Analyst Demo
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         <p className="mt-6 text-center text-xs text-slate-400">
           New fraud analyst?{' '}

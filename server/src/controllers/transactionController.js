@@ -3,7 +3,7 @@ const Transaction = require('../models/Transaction');
 const Alert = require('../models/Alert');
 const {
   analyzeTransactionRisk,
-  ensureAlertForHighRiskTransaction,
+  syncAlertForTransaction,
 } = require('../services/fraudDetectionService');
 const { escapeRegex, sanitizeText, generateReadableId } = require('../utils/sanitize');
 
@@ -202,7 +202,9 @@ const createTransaction = async (req, res, next) => {
       createdBy: req.user._id,
     });
 
-    const { alert, created: alertCreated } = await ensureAlertForHighRiskTransaction(transaction);
+    const { alert, created: alertCreated } = await syncAlertForTransaction(transaction, {
+      actorId: req.user._id,
+    });
 
     return res.status(201).json({
       success: true,
@@ -237,6 +239,8 @@ const updateTransaction = async (req, res, next) => {
     }
 
     const { amount, transactionType, location, deviceId, ipAddress, status, notes } = req.body;
+    const previousRiskScore = transaction.riskScore;
+    const previousRiskLevel = transaction.riskLevel;
     let shouldReanalyze = false;
 
     if (amount !== undefined && Number(amount) !== transaction.amount) {
@@ -278,7 +282,7 @@ const updateTransaction = async (req, res, next) => {
       transaction.riskLevel = riskAnalysis.riskLevel;
       transaction.triggeredRules = riskAnalysis.triggeredRules;
 
-      if (!status) {
+      if (!status && !['Confirmed Fraud', 'Cleared', 'Blocked'].includes(transaction.status)) {
         transaction.status = riskAnalysis.recommendedStatus;
       }
     }
@@ -288,7 +292,11 @@ const updateTransaction = async (req, res, next) => {
     }
 
     await transaction.save();
-    const { alert } = await ensureAlertForHighRiskTransaction(transaction);
+    const { alert } = await syncAlertForTransaction(transaction, {
+      actorId: req.user._id,
+      previousRiskScore,
+      previousRiskLevel,
+    });
 
     return res.status(200).json({
       success: true,
@@ -315,6 +323,9 @@ const reanalyzeTransaction = async (req, res, next) => {
       });
     }
 
+    const previousRiskScore = transaction.riskScore;
+    const previousRiskLevel = transaction.riskLevel;
+
     const riskAnalysis = await analyzeTransactionRisk(
       {
         customerId: transaction.customerId,
@@ -336,7 +347,11 @@ const reanalyzeTransaction = async (req, res, next) => {
     }
 
     await transaction.save();
-    const { alert, created } = await ensureAlertForHighRiskTransaction(transaction);
+    const { alert, created, updated } = await syncAlertForTransaction(transaction, {
+      actorId: req.user._id,
+      previousRiskScore,
+      previousRiskLevel,
+    });
 
     return res.status(200).json({
       success: true,
@@ -345,6 +360,7 @@ const reanalyzeTransaction = async (req, res, next) => {
         transaction,
         alert,
         alertCreated: created,
+        alertUpdated: updated,
         riskAnalysis,
       },
     });

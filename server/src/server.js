@@ -12,10 +12,14 @@ const startServer = async () => {
   try {
     await connectDB();
 
-    // Optional auto-seed when running in ephemeral in-memory mode
-    if (process.env.USE_IN_MEMORY_DB === 'true' && process.env.AUTO_SEED_MEMORY !== 'false') {
-      const { seedDatabase } = require('./seed/seedData');
-      await seedDatabase({ silent: false });
+    // Optional auto-seed only when running non-production ephemeral in-memory mode
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      process.env.USE_IN_MEMORY_DB === 'true' &&
+      process.env.AUTO_SEED_MEMORY !== 'false'
+    ) {
+      const { seedDemoData } = require('./seed/seedData');
+      await seedDemoData({ silent: false });
     }
 
     app.listen(PORT, () => {

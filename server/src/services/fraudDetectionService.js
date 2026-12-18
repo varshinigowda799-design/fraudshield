@@ -1,5 +1,6 @@
 const Transaction = require('../models/Transaction');
 const Alert = require('../models/Alert');
+const InvestigationLog = require('../models/InvestigationLog');
 const fraudConfig = require('../config/fraudConfig');
 const { generateReadableId } = require('../utils/sanitize');
 
@@ -179,48 +180,151 @@ const analyzeTransactionRisk = async (txData, excludeTransactionId = null) => {
 };
 
 /**
- * Automatically creates an alert for high-risk transactions while preventing duplicates.
+ * Builds human-readable alert reason strings from triggered rules or re-scored state.
  */
-const ensureAlertForHighRiskTransaction = async (transaction) => {
-  if (!transaction || transaction.riskLevel !== 'High') {
-    return { alert: null, created: false };
-  }
-
-  const existingAlert = await Alert.findOne({ transaction: transaction._id });
-  if (existingAlert) {
-    return { alert: existingAlert, created: false };
-  }
-
-  const reasons = (transaction.triggeredRules || []).map(
+const buildAlertReasons = (transaction) => {
+  const ruleReasons = (transaction.triggeredRules || []).map(
     (rule) => `${rule.ruleName} (+${rule.points}): ${rule.description}`
   );
-
-  try {
-    const alert = await Alert.create({
-      alertId: generateReadableId('ALT'),
-      transaction: transaction._id,
-      customerId: transaction.customerId,
-      severity: transaction.riskLevel,
-      riskScore: transaction.riskScore,
-      reasons: reasons.length > 0 ? reasons : ['High cumulative risk score detected'],
-      status: 'Open',
-      isRead: false,
-    });
-    return { alert, created: true };
-  } catch (error) {
-    // Handle concurrent duplicate creation gracefully via unique index
-    if (error.code === 11000) {
-      const duplicateSafeAlert = await Alert.findOne({ transaction: transaction._id });
-      return { alert: duplicateSafeAlert, created: false };
-    }
-    throw error;
+  if (ruleReasons.length > 0) {
+    return ruleReasons;
   }
+  if (transaction.riskLevel === 'High') {
+    return ['High cumulative risk score detected'];
+  }
+  return [
+    `Re-evaluated as ${transaction.riskLevel} Risk (score ${transaction.riskScore}); high-risk thresholds no longer triggered.`,
+  ];
 };
+
+/**
+ * Synchronizes the linked Alert whenever a transaction is created or re-scored:
+ * - Creates a duplicate-safe Alert when High Risk and none exists.
+ * - Updates severity, riskScore, and reasons on any existing linked Alert.
+ * - Resolves stale Open/Investigating alerts when risk drops to Low or Medium.
+ * - Reopens a Resolved alert if risk escalates back to High.
+ * - Preserves all human investigation history and appends a System audit entry on changes.
+ */
+const syncAlertForTransaction = async (
+  transaction,
+  { actorId = null, previousRiskScore = null, previousRiskLevel = null } = {}
+) => {
+  if (!transaction) {
+    return { alert: null, created: false, updated: false };
+  }
+
+  const reasons = buildAlertReasons(transaction);
+  const existingAlert = await Alert.findOne({ transaction: transaction._id });
+
+  if (!existingAlert) {
+    if (transaction.riskLevel !== 'High') {
+      return { alert: null, created: false, updated: false };
+    }
+
+    try {
+      const alert = await Alert.create({
+        alertId: generateReadableId('ALT'),
+        transaction: transaction._id,
+        customerId: transaction.customerId,
+        severity: transaction.riskLevel,
+        riskScore: transaction.riskScore,
+        reasons,
+        status: 'Open',
+        isRead: false,
+      });
+      return { alert, created: true, updated: false };
+    } catch (error) {
+      // Handle concurrent duplicate creation gracefully via unique index
+      if (error.code === 11000) {
+        const duplicateSafeAlert = await Alert.findOne({ transaction: transaction._id });
+        return { alert: duplicateSafeAlert, created: false, updated: false };
+      }
+      throw error;
+    }
+  }
+
+  const prevStatus = existingAlert.status;
+  const prevScore = existingAlert.riskScore;
+  const prevSeverity = existingAlert.severity;
+  const prevReasonsJson = JSON.stringify(existingAlert.reasons || []);
+
+  existingAlert.severity = transaction.riskLevel;
+  existingAlert.riskScore = transaction.riskScore;
+  existingAlert.reasons = reasons;
+
+  const isHumanFinalVerdict = ['Confirmed Fraud', 'False Positive'].includes(prevStatus);
+
+  if (transaction.riskLevel === 'High') {
+    if (prevStatus === 'Resolved') {
+      existingAlert.status = 'Open';
+      existingAlert.resolvedAt = null;
+      existingAlert.isRead = false;
+      existingAlert.readAt = null;
+    }
+  } else if (!isHumanFinalVerdict && prevStatus !== 'Resolved') {
+    // Prevent misleading stale Open/Investigating alerts after risk drops to Low or Medium
+    existingAlert.status = 'Resolved';
+    existingAlert.resolvedAt = new Date();
+    existingAlert.isRead = true;
+    if (!existingAlert.readAt) {
+      existingAlert.readAt = new Date();
+    }
+  }
+
+  const hasChanges =
+    prevScore !== existingAlert.riskScore ||
+    prevSeverity !== existingAlert.severity ||
+    prevStatus !== existingAlert.status ||
+    prevReasonsJson !== JSON.stringify(existingAlert.reasons);
+
+  if (!hasChanges) {
+    return { alert: existingAlert, created: false, updated: false };
+  }
+
+  await existingAlert.save();
+
+  const investigatorId = actorId || transaction.createdBy;
+  if (investigatorId) {
+    const fromLevel = previousRiskLevel ?? prevSeverity;
+    const fromScore = previousRiskScore ?? prevScore;
+    const statusNote =
+      prevStatus !== existingAlert.status
+        ? ` Alert status changed from "${prevStatus}" to "${existingAlert.status}".`
+        : '';
+
+    const decisionMap = {
+      'Confirmed Fraud': 'Confirmed Fraud',
+      'False Positive': 'False Positive',
+      Resolved: 'Cleared',
+    };
+
+    await InvestigationLog.create({
+      transaction: transaction._id,
+      alert: existingAlert._id,
+      investigator: investigatorId,
+      actionType: 'System',
+      decision: decisionMap[existingAlert.status] || 'Pending',
+      notes: `Transaction re-scored from ${fromLevel} (${fromScore}) to ${transaction.riskLevel} (${transaction.riskScore}). Alert synchronized.${statusNote}`,
+      previousStatus: prevStatus,
+      newStatus: existingAlert.status,
+    });
+  }
+
+  return { alert: existingAlert, created: false, updated: true };
+};
+
+/**
+ * Backwards-compatible helper for creating/synchronizing alerts on transaction scoring.
+ */
+const ensureAlertForHighRiskTransaction = async (transaction, options = {}) =>
+  syncAlertForTransaction(transaction, options);
 
 module.exports = {
   classifyRiskLevel,
   getInitialStatusForRisk,
   evaluateRulesAgainstHistory,
   analyzeTransactionRisk,
+  buildAlertReasons,
+  syncAlertForTransaction,
   ensureAlertForHighRiskTransaction,
 };
